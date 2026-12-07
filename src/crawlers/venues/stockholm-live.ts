@@ -1,3 +1,4 @@
+import { venueStart } from '../../normalization/event-time.js';
 /**
  * Stockholm Live venue crawler (Avicii Arena + Annexet).
  *
@@ -35,8 +36,8 @@ function parseSwedishDate(text: string): string | null {
   const day = parseInt(m[1], 10);
   const month = SWEDISH_MONTHS[m[2].toLowerCase()];
   const year = parseInt(m[3], 10);
-  const d = new Date(year, month, day, 20, 0, 0); // default 20:00
-  return d.toISOString();
+  // This fallback establishes a date only, not a show time.
+  return `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
 /**
@@ -192,7 +193,7 @@ export async function crawlStockholmLive(): Promise<{ success: number; failed: n
           name,
           artist,
           venue: venueName,
-          date: startDate,
+          ...venueStart(startDate),
           genre: 'pop', // Stockholm Live venues host mainstream pop/rock
           url: ticketUrl,
           price,

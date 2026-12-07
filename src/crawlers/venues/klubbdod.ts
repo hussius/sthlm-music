@@ -1,3 +1,4 @@
+import { venueStart } from '../../normalization/event-time.js';
 /**
  * Klubb Död event crawler.
  *
@@ -146,7 +147,7 @@ export async function crawlKlubbDod(): Promise<{ success: number; failed: number
         name,
         artist: name,
         venue: venueName,
-        date: startDate,
+        ...venueStart(startDate),
         genre: 'electronic', // Klubb Död focuses on dark electronic / post-punk
         url: ticketUrl,
         price,

@@ -9,6 +9,7 @@
  */
 
 import { log } from 'crawlee';
+import { stockholmTime } from '../../normalization/event-time.js';
 import { normalizeEventData } from '../../normalization/schemas.js';
 import { deduplicateAndSave } from '../../deduplication/deduplicator.js';
 
@@ -84,6 +85,7 @@ export async function crawlTickster(): Promise<{ success: number; failed: number
         artist,
         venue,
         date,
+        time: stockholmTime(date),
         genre: inferGenre(tags, name),
         ticketSources: [{
           platform: 'tickster',

@@ -11,7 +11,7 @@ export function EventCard({ event }: EventCardProps) {
       <div className="event-card-heading">
         <h3>{event.name}</h3>
         <span className={`event-time${event.time ? '' : ' unknown-time'}`}>
-          {event.time || 'Time TBA'}
+          {event.time || 'Time not listed'}
         </span>
       </div>
       <div className="event-card-bottom">

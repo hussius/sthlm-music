@@ -1,3 +1,5 @@
+import { stockholmTime } from '../../normalization/event-time.js';
+import { parseTechnoEvents } from './techno-data.js';
 /**
  * Techno i Stockholm event crawler.
  *
@@ -27,11 +29,6 @@ import type { CANONICAL_GENRES } from '../../normalization/genre-mappings.js';
 
 const BASE_URL = 'https://technoistockholm.se';
 const SOURCE_PLATFORM = 'venue-direct' as const;
-
-// Regex to extract JSON event blobs from the RSC payload.
-// Each event has: startDate, slug, title, tags, type, id, tickets
-const EVENT_BLOB_RE =
-  /\{"startDate":"(\d{4}-\d{2}-\d{2}T[^"]+)","createdAt":"[^"]+","slug":"([^"]+)","title":"([^"]+)","secretLocation":[^,]+,"tags":(\[[^\]]*\]),"type":"([^"]+)","id":"([^"]+)","description":"[^"]*","url":[^,]*,"tickets":(\[[^\]]*\])/g;
 
 interface ExtractedEvent {
   startDate: string;
@@ -115,30 +112,20 @@ async function extractEventsFromPage(): Promise<ExtractedEvent[]> {
   const text = chunks.join('\n');
 
   // Extract and deduplicate event blobs
-  const seen = new Set<string>();
   const events: ExtractedEvent[] = [];
-  let m: RegExpExecArray | null;
-  const re = new RegExp(EVENT_BLOB_RE.source, 'g');
-
-  while ((m = re.exec(text)) !== null) {
-    const [, startDate, slug, title, tagsJson, , id, ticketsJson] = m;
-    if (seen.has(id)) continue;
-    seen.add(id);
-
-    let tags: string[] = [];
-    try { tags = (JSON.parse(tagsJson) as Array<{ name: string }>).map(t => t.name); } catch { /* ignore */ }
-
-    let ticketUrl = BASE_URL;
-    let price: string | undefined;
-    try {
-      const tickets = JSON.parse(ticketsJson) as Array<{ url?: string; price?: string }>;
-      if (tickets[0]?.url) ticketUrl = tickets[0].url;
-      if (tickets[0]?.price) price = `${tickets[0].price} SEK`;
-    } catch { /* ignore */ }
-
-    const { artist, venue } = parseTitleToArtistVenue(title);
-
-    events.push({ startDate, slug, title, artist, venue, tags, ticketUrl, price });
+  for (const raw of parseTechnoEvents(text)) {
+    const { artist, venue } = parseTitleToArtistVenue(raw.title);
+    const tickets = Array.isArray(raw.tickets) ? raw.tickets : [];
+    events.push({
+      startDate: raw.startDate,
+      slug: raw.slug || raw.id,
+      title: raw.title,
+      artist,
+      venue: raw.venues?.[0]?.name || venue,
+      tags: Array.isArray(raw.tags) ? raw.tags.map((tag: { name: string }) => tag.name) : [],
+      ticketUrl: tickets[0]?.url || BASE_URL,
+      price: tickets[0]?.price ? `${tickets[0].price} SEK` : undefined,
+    });
   }
 
   return events;
@@ -171,6 +158,7 @@ export async function crawlTechnoiStockholm(): Promise<{ success: number; failed
       artist: evt.artist,
       venue: evt.venue,
       date: evt.startDate,
+      time: stockholmTime(evt.startDate),
       genre,
       ticketSources: [{
         platform: SOURCE_PLATFORM,

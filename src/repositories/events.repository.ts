@@ -13,6 +13,7 @@
 import { eq, gte, lte, ilike, and, or, gt, asc } from 'drizzle-orm';
 import { events, type Event } from '../db/schema.js';
 import { db } from '../db/client.js';
+import { displayTime } from '../normalization/event-time.js';
 
 /**
  * Event filter parameters for findByFilters query.
@@ -179,6 +180,7 @@ export class EventsRepository {
     const transformedEvents = items.map(event => ({
       ...event,
       date: event.date.toISOString(),
+      time: displayTime(event),
       ticketSources: Array.isArray(event.ticketSources)
         ? event.ticketSources
             .filter((source: any) => source && typeof source === 'object')

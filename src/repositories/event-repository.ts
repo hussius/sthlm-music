@@ -1,3 +1,4 @@
+import { mergeEventSchedule } from '../normalization/event-time.js';
 /**
  * Event repository for database operations.
  *
@@ -19,6 +20,7 @@ import {
 
 function mergedEventUpdate(existing: Event, incoming: NewEvent) {
   return {
+    ...mergeEventSchedule(existing, incoming),
     genre: incoming.genre && incoming.genre !== 'other' ? incoming.genre : existing.genre,
     price: incoming.price || existing.price,
     organizer: incoming.organizer || existing.organizer,

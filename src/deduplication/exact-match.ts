@@ -1,3 +1,4 @@
+import { mergeEventSchedule } from '../normalization/event-time.js';
 /**
  * Exact match deduplication using database unique constraint.
  *
@@ -101,6 +102,7 @@ export async function checkExactMatch(event: Partial<Event>): Promise<Event | nu
 export async function mergeEventData(existing: Event, incoming: Partial<Event>): Promise<Event> {
   return {
     ...existing,
+    ...mergeEventSchedule(existing, incoming),
     // If incoming has better genre data, use it
     genre: incoming.genre && incoming.genre !== 'other' ? incoming.genre : existing.genre,
     // If incoming has price and existing doesn't, use it
