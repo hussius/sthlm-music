@@ -16,27 +16,29 @@ function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <div className="min-h-screen bg-gray-50">
-          <header className="bg-white border-b border-gray-200 p-4">
-            <h1 className="text-2xl font-bold text-gray-900">
-              Stockholm Music Events
-            </h1>
-            <p className="text-sm text-gray-600 mt-1">
-              All times in Stockholm time (CET/CEST)
-            </p>
-          </header>
-
-          <div className="container mx-auto px-4 py-6">
-            <div className="flex flex-col lg:flex-row gap-6">
-              <aside className="lg:w-64 flex-shrink-0">
-                <FilterBar />
-              </aside>
-
-              <main className="flex-1 min-w-0">
-                <EventList />
-              </main>
+        <div className="comic-page">
+          <a className="skip-link" href="#events">Skip to events</a>
+          <header className="masthead">
+            <div className="title-panel">
+              <div className="title-box">
+                <p className="eyebrow" lang="ja">ストックホルム・ミュージック・イベント</p>
+                <h1>Stockholm<br />Music Events</h1>
+              </div>
+              <span className="sound-effect" aria-hidden="true">ドドド</span>
             </div>
-          </div>
+            <div className="intro-panel">
+              <p className="speech-bubble">Your next live music adventure starts here!</p>
+              <p className="timezone-note">All times in Stockholm<br />(CET/CEST)</p>
+            </div>
+          </header>
+          <FilterBar />
+          <main id="events" tabIndex={-1}>
+            <EventList />
+          </main>
+          <footer className="page-footer">
+            <span lang="ja">つづく…</span>
+            <p>To be continued. See you at the next gig.</p>
+          </footer>
         </div>
       </BrowserRouter>
       {import.meta.env.DEV && <ReactQueryDevtools initialIsOpen={false} />}

@@ -28,7 +28,7 @@ export function FilterBar() {
   // Derive current month from dateFrom filter
   const currentMonth = filters.dateFrom ? new Date(filters.dateFrom) : new Date();
 
-  const monthLabel = currentMonth.toLocaleDateString('sv-SE', {
+  const monthLabel = currentMonth.toLocaleDateString('en-GB', {
     year: 'numeric',
     month: 'long',
   });
@@ -61,11 +61,12 @@ export function FilterBar() {
   };
 
   return (
-    <div className="flex flex-col gap-4 p-4 bg-white border border-gray-200 rounded-lg lg:sticky lg:top-4">
-      <h2 className="text-lg font-semibold text-gray-900">Filters</h2>
+    <section className="filter-panel" aria-labelledby="filter-heading">
+    <div className="filter-inner">
+      <h2 id="filter-heading">Find your episode!</h2>
 
       {/* Month Navigator */}
-      <div className="flex flex-col gap-2">
+      <div className="filter-month">
         <label className="text-sm font-medium text-gray-700">Month</label>
         <div className="flex items-center justify-between gap-2">
           <button
@@ -89,7 +90,7 @@ export function FilterBar() {
       </div>
 
       {/* Genre Filter */}
-      <div className="flex flex-col gap-2">
+      <div className="filter-field">
         <label htmlFor="genre" className="text-sm font-medium text-gray-700">
           Genre
         </label>
@@ -118,7 +119,7 @@ export function FilterBar() {
       </div>
 
       {/* Venue Filter */}
-      <div className="flex flex-col gap-2">
+      <div className="filter-field">
         <label htmlFor="venue" className="text-sm font-medium text-gray-700">
           Venue
         </label>
@@ -163,7 +164,7 @@ export function FilterBar() {
       </div>
 
       {/* Artist Search */}
-      <div className="flex flex-col gap-2">
+      <div className="filter-field">
         <label htmlFor="artistSearch" className="text-sm font-medium text-gray-700">
           Search Artists
         </label>
@@ -178,7 +179,7 @@ export function FilterBar() {
       </div>
 
       {/* Event Search */}
-      <div className="flex flex-col gap-2">
+      <div className="filter-field">
         <label htmlFor="eventSearch" className="text-sm font-medium text-gray-700">
           Search Events
         </label>
@@ -193,7 +194,7 @@ export function FilterBar() {
       </div>
 
       {/* Organizer Filter */}
-      <div className="flex flex-col gap-2">
+      <div className="filter-field">
         <label htmlFor="organizerSearch" className="text-sm font-medium text-gray-700">
           Organizer
         </label>
@@ -212,10 +213,11 @@ export function FilterBar() {
       {/* Clear Filters Button */}
       <button
         onClick={handleClearFilters}
-        className="mt-2 px-4 py-2 bg-gray-200 text-gray-700 rounded-md hover:bg-gray-300 transition-colors"
+        className="clear-filters"
       >
         Clear All Filters
       </button>
     </div>
+    </section>
   );
 }
