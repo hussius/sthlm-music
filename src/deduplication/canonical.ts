@@ -281,13 +281,26 @@ export function scoreEventSimilarity(a: EventIdentity, b: EventIdentity): EventS
   };
 }
 
+/** A shared ticket link supports, but never substitutes for, event identity. */
+export function isCompatibleTicketMatch(score: EventSimilarity): boolean {
+  return score.sharedTicketUrl && score.sameStockholmDay && score.venueReliable &&
+    score.venueSimilarity >= 90 && score.titleSimilarity >= 90;
+}
+
 export function classifySimilarity(score: EventSimilarity): 'duplicate' | 'maybe' | 'not_duplicate' {
-  if (score.sharedTicketUrl || score.sameSource) {
+  // A venue calendar/home page can be the ticket URL for dozens of distinct
+  // concerts. A URL alone is provenance, not identity (including reschedules).
+  // Only an exact source key can independently identify a moved performance.
+  if (score.sameSource) {
     return 'duplicate';
   }
 
   if (!score.sameStockholmDay) {
     return 'not_duplicate';
+  }
+
+  if (isCompatibleTicketMatch(score)) {
+    return 'duplicate';
   }
 
   if (score.venueSimilarity >= 90 && score.titleSimilarity >= 94) {

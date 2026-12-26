@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { classifySimilarity, hasSameSource, hasSharedTicketUrl, mergeTicketSources, scoreEventSimilarity, stockholmDayKey } from '../../dist/deduplication/canonical.js';
+import { classifySimilarity, hasSameSource, mergeTicketSources, scoreEventSimilarity, stockholmDayKey } from '../../dist/deduplication/canonical.js';
 
 const DAY = 86400000;
 export function limits(env = process.env) {
@@ -27,7 +27,7 @@ export function inWindow(row, window) {
   const date = new Date(row.date);
   return Number.isFinite(date.getTime()) && stockholmDayKey(date) >= window.start && stockholmDayKey(date) <= window.end;
 }
-const same = (a,b) => hasSameSource(a,b) || hasSharedTicketUrl(a,b) ||
+const same = (a,b) => hasSameSource(a,b) ||
   (a.venue === b.venue && new Date(a.date).getTime() === new Date(b.date).getTime()) ||
   (stockholmDayKey(a.date) === stockholmDayKey(b.date) && classifySimilarity(scoreEventSimilarity(a,b)) === 'duplicate');
 export const sourceKey = (row) => JSON.stringify([row.source_platform ?? row.sourcePlatform, row.source_id ?? row.sourceId]);
@@ -99,23 +99,31 @@ function mergeRows(a,b) {
 }
 export function canonicalize(observations, existing, config) {
   const rows=[];
-  // Group by day for fuzzy comparison, but exact source/URL may identify reschedules.
-  const exact=new Map(), byDay=new Map(), sources=new Map(), urls=new Map();
-  const keys=(r)=>[...new Set(r.ticketSources.map(s=>s.url).filter(Boolean))];
+  // Group by day for fuzzy comparison. Only an exact source key can identify
+  // a reschedule across days; calendar/home URLs are not global identifiers.
+  const exact=new Map(), byDay=new Map(), sources=new Map();
+  const groupSources=[];
   for(const o of [...observations].sort((a,b)=>Number(!!a.missing_since)-Number(!!b.missing_since))) {
     const r=o.payload;
     const day=stockholmDayKey(r.date); const key=canonicalKey(r);
-    const index=exact.get(key)??sources.get(sourceKey(r))??keys(r).map(k=>urls.get(k)).find(v=>v!==undefined)??(byDay.get(day)||[]).find(i=>same(rows[i],r));
+    const index=sources.get(sourceKey(r))??exact.get(key)??(byDay.get(day)||[]).find(i=>same(rows[i],r));
     let i=index;
-    if(i===undefined){i=rows.length; rows.push({...r}); byDay.set(day,[...(byDay.get(day)||[]),i]);}
+    if(i===undefined){i=rows.length; rows.push({...r}); groupSources.push(new Set()); byDay.set(day,[...(byDay.get(day)||[]),i]);}
     else rows[i]=mergeRows(rows[i],r);
-    exact.set(key,i);sources.set(sourceKey(r),i);for(const url of keys(r))urls.set(url,i);
+    exact.set(key,i);sources.set(sourceKey(r),i);groupSources[i].add(sourceKey(r));
     if(rows.length>config.maxEvents) throw new Error(`Event cap ${config.maxEvents} exceeded; retaining previous publication`);
   }
-  // Prefer a stable UUID from matching old records; never assign an ID twice.
-  const used = new Set();
-  const result=rows.map(r=>{
-    const old=existing.find(e=>!used.has(e.id)&&hasSameSource(e,r)) || existing.find(e=>!used.has(e.id)&&same(e,r));
+  // Reserve exact source identities (including merged aliases) before fuzzy
+  // fallback. Otherwise an early fuzzy match can steal another event's UUID.
+  const used = new Set(), matched = new Map();
+  const oldRows=[...existing].sort((a,b)=>a.id.localeCompare(b.id));
+  for(const [i,r] of rows.entries()){
+    const options=oldRows.filter(e=>!used.has(e.id)&&groupSources[i].has(sourceKey(e)));
+    const old=options.find(e=>canonicalKey(e)===canonicalKey(r))??options.find(e=>hasSameSource(e,r))??options[0];
+    if(old){used.add(old.id);matched.set(i,old);}
+  }
+  const result=rows.map((r,i)=>{
+    const old=matched.get(i)??oldRows.find(e=>!used.has(e.id)&&canonicalKey(e)===canonicalKey(r))??oldRows.find(e=>!used.has(e.id)&&same(e,r));
     if(old)used.add(old.id);
     return {...r,id:old?.id??randomUUID(),genre:r.genre==='other'&&old&&contentKey(old)===contentKey(r)?old.genre:r.genre};
   });

@@ -123,8 +123,13 @@ but retains all missing prior observations and their grace clocks. Empty, crashe
 timed-out or invalid-result crawlers leave previous observations intact. A healthy absence
 starts a grace clock. Only a later healthy crawl after grace removes that source's
 missing observations. Cross-source availability keeps the listing alive;
-canonicalization uses existing identity similarity/source/URL rules, preserves
-stable UUIDs and known classifications for unchanged content, then runs existing
+canonicalization uses source identity or corroborated same-day similarity. A shared
+URL is provenance, not identity: venue calendar/home pages often list many distinct
+concerts, so URL matching also requires a reliable matching venue and compatible
+title on the same Stockholm date. Only an exact source key establishes a reschedule
+across days. Merged source aliases reserve matching previous UUIDs before fuzzy
+matching. This preserves stable UUIDs and known classifications for unchanged content,
+then runs existing
 pruning, dedup and genre inference on scratch only. Transactional publication
 changes/deletes only differing live rows and updates refresh metadata together.
 Event slot swaps park changed venue/date keys on unique temporary venues inside the

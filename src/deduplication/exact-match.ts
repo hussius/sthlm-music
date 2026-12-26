@@ -26,7 +26,7 @@ import { mergeEventSchedule } from '../normalization/event-time.js';
 import { db } from '../db/client.js';
 import { events, type Event } from '../db/schema.js';
 import { and, eq } from 'drizzle-orm';
-import { hasSharedTicketUrl, mergeTicketSources, ticketUrlSet } from './canonical.js';
+import { hasSharedTicketUrl, isCompatibleTicketMatch, mergeTicketSources, scoreEventSimilarity, ticketUrlSet } from './canonical.js';
 
 /**
  * Check if an event with the same venue and date already exists.
@@ -56,7 +56,7 @@ export async function checkExactMatch(event: Partial<Event>): Promise<Event | nu
 
   if (ticketUrlSet(event).size > 0) {
     const rows = await db.select().from(events);
-    const urlMatch = rows.find((candidate) => hasSharedTicketUrl(event, candidate));
+    const urlMatch = rows.find((candidate) => hasSharedTicketUrl(event, candidate) && isCompatibleTicketMatch(scoreEventSimilarity(event, candidate)));
     if (urlMatch) {
       return urlMatch;
     }

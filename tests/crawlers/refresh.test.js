@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {classifySimilarity,isCompatibleTicketMatch,scoreEventSimilarity} from '../../dist/deduplication/canonical.js';
 import {limits,windowFor,inWindow,updateObservations,canonicalize,publication,stablePayload,fromSql,decodeTicketSources} from '../../crawlers/refresh/policy.js';
 const config=limits({}); const now=new Date('2027-01-15T10:00:00Z'); const window=windowFor(now,config);
 const r=(id,date='2027-02-01T19:00:00Z',more={})=>({id:'existing-'+id,name:'Band '+id,artist:'Band '+id,venue:'Venue '+id,date,time:'20:00',genre:'other',organizer:null,price:null,sourceId:id,sourcePlatform:'test',ticketSources:[{platform:'test',url:'https://example.com/'+id,addedAt:'old'}],...more});
@@ -28,7 +29,7 @@ test('source overlap retains event if another source still carries it, reschedul
  let obs=observe(observe([],'one',[a]),'two',[b]);let rows=canonicalize(obs,[],config);assert.equal(rows.length,1);
  const original=rows[0]; const later=new Date('2027-01-23T12:00:00Z');
  obs=observe(obs,'one',[],true);obs=observe(obs,'one',[],true,later);assert.equal(obs.length,1);rows=canonicalize(obs,[original],config);assert.equal(rows[0].id,original.id);
- const rescheduled={...b,date:'2027-03-01T19:00:00Z'};obs=observe(obs,'two',[rescheduled],true,later);rows=canonicalize(obs,[original],config);assert.equal(rows[0].id,original.id);assert.equal(rows[0].date,new Date(rescheduled.date).toISOString());
+ const rescheduled={...b,date:'2027-03-01T19:00:00Z'};obs=observe(obs,'two',[rescheduled],true,later);rows=canonicalize(obs,rows,config);assert.equal(rows[0].id,original.id);assert.equal(rows[0].date,new Date(rescheduled.date).toISOString());
 });
 test('hard caps fail rather than truncating future events',()=>{
  assert.throws(()=>observe([],'source',[r('a'),r('b')],true,now,{...config,maxObservations:1}),/Observation cap/);
@@ -80,4 +81,39 @@ test('partial positive upserts add and enrich observed rows, preserve missing ol
  assert.equal(updated.price,'100 SEK');assert.equal(updated.genre,'rock');assert.equal(updated.ticketSources.length,2);
  const confirmed=observe(obs,'source',[newer,r('new'),r('c')],true,later);
  assert.equal(confirmed.length,3); // only healthy follow-up may expire b
+});
+
+
+test('shared venue calendar URL is provenance, not identity across dates or unrelated same-day listings',()=>{
+ const calendar=[{platform:'venue-direct',url:'https://example.test/whats-on'}];
+ const a=r('a','2027-02-01T19:00:00Z',{name:'Mastodon',artist:'Mastodon',venue:'Fallan',ticketSources:calendar});
+ const b=r('b','2027-02-02T19:00:00Z',{name:'Ministry',artist:'Ministry',venue:'Fallan',ticketSources:calendar});
+ const c=r('c','2027-02-01T21:00:00Z',{name:'Dina Ogon',artist:'Dina Ogon',venue:'Fallan',ticketSources:calendar});
+ const d=r('d','2027-02-01T19:00:00Z',{name:'Mastodon',artist:'Mastodon',venue:'Another venue',ticketSources:calendar});
+ const rows=[a,b,c,d];const obs=observe([],'fallan',rows);const fresh=canonicalize(obs,rows,config);
+ assert.equal(fresh.length,4);assert.deepEqual(fresh.map(x=>x.id),rows.map(x=>x.id));
+ assert.equal(publication(fresh,rows,[],false,now,config,window).rows.length,4);
+ const missing=r('missing','2027-02-03T19:00:00Z',{name:'Whitechapel',venue:'Fallan',ticketSources:calendar});
+ const grace=publication(fresh,[...rows,missing],[],true,now,config,window);
+ assert.ok(grace.rows.some(x=>x.id===missing.id));assert.equal(grace.markers.find(m=>m.event_id===missing.id).missing_since,now.toISOString());
+});
+test('canonical source aliases reserve UUIDs ahead of fallback, preserving cross-source overlap',()=>{
+ const a=r('a','2027-02-01T19:00:00Z',{name:'Mastodon',venue:'Fallan'});
+ const alias={...a,id:'alias',sourceId:'alias',sourcePlatform:'test2'};
+ const b=r('b','2027-02-02T19:00:00Z',{name:'Ministry',venue:'Fallan',ticketSources:a.ticketSources});
+ let obs=observe(observe([], 'one',[a,b]),'two',[alias]);
+ let rows=canonicalize(obs,[alias,b],config);
+ assert.equal(rows.length,2);assert.equal(rows.find(x=>x.sourceId==='a').id,'alias');assert.equal(rows.find(x=>x.sourceId==='b').id,b.id);
+});
+
+
+test('all shared URL dedup stages require matching day, title and reliable venue',()=>{
+ const calendar=[{platform:'venue-direct',url:'https://example.test/whats-on'}];
+ const a=r('a','2027-02-01T19:00:00Z',{name:'Mastodon',artist:'Mastodon',venue:'Fallan',ticketSources:calendar});
+ for(const b of [r('b','2027-02-02T19:00:00Z',{name:'Mastodon',venue:'Fallan',ticketSources:calendar}),r('b','2027-02-01T21:00:00Z',{name:'Ministry',venue:'Fallan',ticketSources:calendar}),r('b','2027-02-01T19:00:00Z',{name:'Mastodon',venue:'Another venue',ticketSources:calendar})]){
+  const score=scoreEventSimilarity(a,b);assert.equal(score.sharedTicketUrl,true);assert.equal(isCompatibleTicketMatch(score),false);assert.notEqual(classifySimilarity(score),'duplicate');
+ }
+ const alias={...a,sourceId:'alias',sourcePlatform:'test2'};
+ assert.equal(isCompatibleTicketMatch(scoreEventSimilarity(a,alias)),true);
+ assert.equal(classifySimilarity(scoreEventSimilarity(a,{...a,date:'2027-03-01T19:00:00Z'})),'duplicate');
 });
