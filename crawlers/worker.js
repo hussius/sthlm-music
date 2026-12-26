@@ -3,12 +3,21 @@ import dotenv from 'dotenv';
 import { crawlers, postprocessors, invoke } from './registry.js';
 import { projectRoot } from './runner.js';
 import { resolve } from 'node:path';
+import { verifyStagingConnection } from './refresh/isolation.js';
 
 dotenv.config({ path: resolve(projectRoot, '.env.local') });
 const entry = [...crawlers, ...postprocessors].find((item) => item.id === process.argv[2]);
 if (!entry) {
   console.error('Unknown worker operation');
   process.exit(1);
+}
+if (process.env.REFRESH_STAGED === '1') {
+  try {
+    await verifyStagingConnection(process.env.DATABASE_URL, process.env.REFRESH_SCHEMA, process.env.REFRESH_EXPECTED_BRANCH_ID || null);
+  } catch (error) {
+    console.error('Staging isolation verification failed; refusing crawler execution.');
+    process.exit(78);
+  }
 }
 try {
   const result = await invoke(entry);

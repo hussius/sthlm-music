@@ -1,5 +1,15 @@
-import { pgTable, uuid, text, timestamp, index, uniqueIndex, integer, jsonb } from 'drizzle-orm/pg-core';
+import { pgTable, pgSchema, uuid, text, timestamp, index, uniqueIndex, integer, jsonb } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
+
+// Staged crawler and postprocessor statements are schema-qualified even if a
+// future proxy or client ignores startup options. No staging flag means the
+// original public-schema table definitions for the API and normal tooling.
+const stageSchema = process.env.REFRESH_STAGED === '1' ? process.env.REFRESH_SCHEMA : undefined;
+if (process.env.REFRESH_STAGED === '1' && (!stageSchema || !/^sthlm_stage_[a-f0-9]{16}$/.test(stageSchema))) {
+  throw new Error('Missing or invalid refresh staging schema');
+}
+const table: typeof pgTable = stageSchema ? pgSchema(stageSchema).table as unknown as typeof pgTable : pgTable;
+
 
 /**
  * Ticket source entry - represents one platform's ticket purchase URL for an event.
@@ -19,7 +29,7 @@ export type TicketSource = {
  * - Indexes optimized for date-range queries and fuzzy matching
  * - Source tracking for platform attribution
  */
-export const events = pgTable(
+export const events = table(
   'events',
   {
     // Primary identifier
@@ -84,7 +94,7 @@ export type NewEvent = typeof events.$inferInsert;
  * 3. Admin reviews and marks as 'merged' or 'not_duplicate'
  * 4. Reviewed items excluded from future deduplication runs
  */
-export const reviewQueue = pgTable('review_queue', {
+export const reviewQueue = table('review_queue', {
   id: uuid('id')
     .primaryKey()
     .default(sql`gen_random_uuid()`),

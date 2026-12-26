@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { crawlers, postprocessors } from '../registry.js';
 import { runWorker, projectRoot } from '../runner.js';
+import { stagingUrl, verifyStagingConnection } from './isolation.js';
 import { limits, windowFor, inWindow, updateObservations, canonicalize, publication, stablePayload, fromSql } from './policy.js';
 
 dotenv.config({path:resolve(projectRoot,'.env.local')});
@@ -23,8 +24,8 @@ const sql=postgres(url.toString(),{max:1,idle_timeout:null,max_lifetime:null,con
 const schema='sthlm_stage_'+randomBytes(8).toString('hex');
 const concurrency=Number(process.env.REFRESH_BROWSER_CONCURRENCY??'2');
 if(!Number.isInteger(concurrency)||concurrency<1||concurrency>5)throw new Error('Invalid REFRESH_BROWSER_CONCURRENCY (1–5)');
-const stageUrl=new URL(url);stageUrl.searchParams.set('search_path',schema);
-const env={...process.env,DATABASE_URL:stageUrl.toString(),REFRESH_STAGED:'1',CRAWL_CONCURRENCY:String(concurrency)};
+const stageUrl=stagingUrl(url,schema);
+const env={...process.env,DATABASE_URL:stageUrl.toString(),REFRESH_STAGED:'1',REFRESH_SCHEMA:schema,CRAWL_CONCURRENCY:String(concurrency)};
 let session,locked=false,created=false;
 const table=(name)=>sql(`${schema}.${name}`);
 const now=new Date(),window=windowFor(now,config);
@@ -36,9 +37,11 @@ async function verifyLock(){const [r]=await session`SELECT pg_backend_pid() AS p
 async function resetStage(){await session`TRUNCATE ${table('review_queue')}, ${table('events')}`;await session`UPDATE ${table('budget')} SET used=0, hard_limit=${config.maxObservations}`;}
 try {
   session=await sql.reserve();
-  const [lock]=await session`SELECT pg_try_advisory_lock(${lockKey}) AS locked, pg_backend_pid() AS pid`;
+  const [lock]=await session`SELECT pg_try_advisory_lock(${lockKey}) AS locked, pg_backend_pid() AS pid, current_setting('neon.branch_id',true) AS branch`;
   if(!lock.locked){console.log('Another refresh is running; skipped');process.exitCode=2;}else{
     locked=true;pid=lock.pid;
+    if(process.env.REFRESH_EXPECTED_BRANCH_ID && lock.branch!==process.env.REFRESH_EXPECTED_BRANCH_ID)throw new Error('Refresh branch identity mismatch');
+    if(lock.branch)env.REFRESH_EXPECTED_BRANCH_ID=lock.branch;
     if(process.argv.includes('--prepare')){
       await session.unsafe(await readFile(new URL('./schema.sql',import.meta.url),'utf8')).simple();
       console.log('Bounded refresh schema prepared');
@@ -55,9 +58,9 @@ try {
       await session`CREATE TABLE ${table('budget')} (singleton boolean PRIMARY KEY CHECK(singleton), used int NOT NULL, hard_limit int NOT NULL)`;
       await session`INSERT INTO ${table('budget')} VALUES (true,0,${config.maxObservations})`;
       await session`CREATE TRIGGER refresh_row_budget AFTER INSERT ON ${table('events')} FOR EACH ROW EXECUTE FUNCTION sthlm_refresh.check_budget()`;
-      // Verify exact effective schema using the same driver/URL the crawlers use.
-      const probe=postgres(stageUrl.toString(),{max:1,connect_timeout:10});
-      try{const [r]=await probe`SELECT current_schema() AS schema, current_setting('search_path') AS path`;if(r.schema!==schema||r.path!==schema)throw new Error('Staging connection search_path verification failed');}finally{await probe.end();}
+      // Verify effective startup schema, object identities and branch using the
+      // same driver/URL each worker will use; workers repeat this check.
+      await verifyStagingConnection(stageUrl.toString(),schema,lock.branch??null);
       let observations=await session`SELECT crawler,source_key,payload,missing_since FROM sthlm_refresh.observations ORDER BY crawler,source_key LIMIT ${config.maxObservations+1}`;
       if(observations.length>config.maxObservations)throw new Error('Existing observation cap exceeded');
       const before=observations;observations=observations.filter(o=>inWindow(o.payload,window));
@@ -66,6 +69,7 @@ try {
         await verifyLock();await resetStage();
         const result=await runWorker(entry,{env,sampleMemory:true});
         await verifyLock();
+        if(result.code===78)throw new Error(`${entry.id}: staging isolation verification failed; aborting publication`);
         const healthy=result.code===0&&!result.timedOut;complete&&=healthy;
         if(!healthy){console.warn(`${entry.id}: incomplete or failed; retaining prior observations`);continue;}
         const [budget]=await session`SELECT used,hard_limit FROM ${table('budget')}`;

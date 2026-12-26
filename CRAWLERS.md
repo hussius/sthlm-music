@@ -103,7 +103,13 @@ and `npm run db:prepare-refresh` once using the correct direct URL. Preparation
 creates only `sthlm_refresh` metadata tables/functions and is idempotent. It needs
 schema/table creation privileges. This is intentionally a separate migration
 because the old Drizzle migration journal does not contain all existing manual
-migrations. The nightly worker fails safely if setup is absent. Roll back by
+migrations. The nightly worker fails safely if setup is absent. The worker verifies the
+actual scratch schema and table identities on each connection. Neon requires
+PostgreSQL `options=-c search_path=...` rather than a standalone startup parameter;
+all staged Drizzle event/review tables are also explicitly schema-qualified.
+Set `REFRESH_EXPECTED_BRANCH_ID` for a test deployment to reject a wrong Neon
+branch before preparing or running a refresh; the parent branch ID is checked
+again in each staged worker. Roll back by
 redeploying the previous code only after deciding whether to resume the old
 **delete-first** refresh; do not run both versions together.
 
