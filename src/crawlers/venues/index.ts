@@ -40,13 +40,16 @@ export { crawlTechnoiStockholm } from './technoistockholm.js';
  *
  * @returns Aggregated { success, failed } counts across all venues
  */
-// Load a JS crawler by path using a runtime variable so TypeScript does not attempt
-// static module resolution (which would trigger TS7016 for JS files without .d.ts).
+// Keep this older library API for callers using its broader TS venue set.
+// Production CLI coverage is defined only in crawlers/registry.js.
 type CrawlResult = { success: number; failed: number };
-const runJsCrawler = async (path: string): Promise<CrawlResult> => {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const mod = await import(path) as { crawl: () => Promise<CrawlResult> };
-  return mod.crawl();
+const runJsCrawler = async (id: string): Promise<CrawlResult> => {
+  const registryPath = '../../../crawlers/registry.js';
+  const registry = await import(registryPath) as {
+    findCrawler: (id: string) => unknown;
+    invoke: (entry: unknown) => Promise<CrawlResult>;
+  };
+  return registry.invoke(registry.findCrawler(id));
 };
 
 export async function crawlAllVenues() {
@@ -71,32 +74,32 @@ export async function crawlAllVenues() {
     { name: 'Resident Advisor', fn: async () => (await import('./ra.js')).crawlRA() },
     { name: 'Techno i Stockholm', fn: async () => (await import('./technoistockholm.js')).crawlTechnoiStockholm() },
     // JavaScript crawlers (26) — loaded via runJsCrawler to bypass TS7016
-    { name: 'Stadsgårdsterminalen', fn: () => runJsCrawler('../../../crawl-stadsgarden.js') },
-    { name: 'Debaser (JS)', fn: () => runJsCrawler('../../../crawl-debaser-fixed.js') },
-    { name: 'Fylkingen (JS)', fn: () => runJsCrawler('../../../crawl-fylkingen-fixed.js') },
-    { name: 'Slakthusen (all venues)', fn: () => runJsCrawler('../../../crawl-slakthusen.js') },
-    { name: 'Fasching (JS)', fn: () => runJsCrawler('../../../crawl-fasching.js') },
-    { name: 'Pet Sounds (JS)', fn: () => runJsCrawler('../../../crawl-petsounds.js') },
-    { name: 'Nalen (JS)', fn: () => runJsCrawler('../../../crawl-nalen.js') },
-    { name: 'Fållan (JS)', fn: () => runJsCrawler('../../../crawl-fallan.js') },
-    { name: 'Södra Teatern', fn: () => runJsCrawler('../../../crawl-sodrateatern.js') },
-    { name: 'Rönnells', fn: () => runJsCrawler('../../../crawl-ronnells.js') },
-    { name: 'Banan-Kompaniet', fn: () => runJsCrawler('../../../crawl-banan-kompaniet.js') },
-    { name: 'Berns', fn: () => runJsCrawler('../../../crawl-berns.js') },
-    { name: 'Cirkus', fn: () => runJsCrawler('../../../crawl-cirkus.js') },
-    { name: 'Stampen', fn: () => runJsCrawler('../../../crawl-stampen.js') },
-    { name: 'Gamla Enskede Bryggeri', fn: () => runJsCrawler('../../../crawl-gamla-enskede-bryggeri.js') },
-    { name: 'Reimersholme', fn: () => runJsCrawler('../../../crawl-reimersholme.js') },
-    { name: 'Rosettas', fn: () => runJsCrawler('../../../crawl-rosettas.js') },
-    { name: 'Slakthusetclub', fn: () => runJsCrawler('../../../crawl-slakthusetclub.js') },
-    { name: 'Gröna Lund', fn: () => runJsCrawler('../../../crawl-gronalund.js') },
-    { name: 'Geronimos FGT', fn: () => runJsCrawler('../../../crawl-geronimosfgt.js') },
-    { name: 'Konserthuset', fn: () => runJsCrawler('../../../crawl-konserthuset.js') },
-    { name: 'Fredagsmangel', fn: () => runJsCrawler('../../../crawl-fredagsmangel.js') },
-    { name: 'Göta Lejon', fn: () => runJsCrawler('../../../crawl-gotalejon.js') },
-    { name: 'B-K', fn: () => runJsCrawler('../../../crawl-bk.js') },
-    { name: 'Rival', fn: () => runJsCrawler('../../../crawl-rival.js') },
-    { name: 'Under Bron', fn: () => runJsCrawler('../../../crawl-underbron-fixed.js') },
+    { name: 'Stadsgårdsterminalen', fn: () => runJsCrawler('stadsgarden') },
+    { name: 'Debaser (JS)', fn: () => runJsCrawler('debaser') },
+    { name: 'Fylkingen (JS)', fn: () => runJsCrawler('fylkingen') },
+    { name: 'Slakthusen (all venues)', fn: () => runJsCrawler('slakthusen') },
+    { name: 'Fasching (JS)', fn: () => runJsCrawler('fasching') },
+    { name: 'Pet Sounds (JS)', fn: () => runJsCrawler('petsounds') },
+    { name: 'Nalen (JS)', fn: () => runJsCrawler('nalen') },
+    { name: 'Fållan (JS)', fn: () => runJsCrawler('fallan') },
+    { name: 'Södra Teatern', fn: () => runJsCrawler('sodrateatern') },
+    { name: 'Rönnells', fn: () => runJsCrawler('ronnells') },
+    { name: 'Banan-Kompaniet', fn: () => runJsCrawler('banan-kompaniet') },
+    { name: 'Berns', fn: () => runJsCrawler('berns') },
+    { name: 'Cirkus', fn: () => runJsCrawler('cirkus') },
+    { name: 'Stampen', fn: () => runJsCrawler('stampen') },
+    { name: 'Gamla Enskede Bryggeri', fn: () => runJsCrawler('gamla-enskede-bryggeri') },
+    { name: 'Reimersholme', fn: () => runJsCrawler('reimersholme') },
+    { name: 'Rosettas', fn: () => runJsCrawler('rosettas') },
+    { name: 'Slakthusetclub', fn: () => runJsCrawler('slakthusetclub') },
+    { name: 'Gröna Lund', fn: () => runJsCrawler('gronalund') },
+    { name: 'Geronimos FGT', fn: () => runJsCrawler('geronimosfgt') },
+    { name: 'Konserthuset', fn: () => runJsCrawler('konserthuset') },
+    { name: 'Fredagsmangel', fn: () => runJsCrawler('fredagsmangel') },
+    { name: 'Göta Lejon', fn: () => runJsCrawler('gotalejon') },
+    { name: 'B-K', fn: () => runJsCrawler('bk') },
+    { name: 'Rival', fn: () => runJsCrawler('rival') },
+    { name: 'Under Bron', fn: () => runJsCrawler('underbron') },
   ];
 
   const results = [];

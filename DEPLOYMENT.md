@@ -66,6 +66,9 @@ railway link
 # Run migrations
 railway run npm run db:push
 
+# Prepare bounded refresh schema once after testing on staging
+railway run npm run db:prepare-refresh
+
 # Initial data load (optional - cron will do this daily)
 railway run npm run refresh-data
 ```
@@ -124,20 +127,11 @@ In Railway dashboard:
 
 ## Daily Crawling Schedule
 
-The `railway.json` configures a cron job:
-```json
-{
-  "cron": [{
-    "name": "daily-crawl",
-    "schedule": "0 3 * * *",  // 3 AM UTC daily
-    "command": "npm run refresh-data"
-  }]
-}
-```
-
-This runs:
-1. `node clear-db.js` - Clears old events
-2. `node crawl-all.js` - Crawls all venues (TS + JS), prunes non-concert events, consolidates duplicates, infers genres
+The external cron service calls the authenticated `POST /admin/refresh` endpoint;
+`npm run refresh-data` is the equivalent manual bounded refresh. Set the direct
+`REFRESH_DATABASE_URL` and run the [one-time migration](CRAWLERS.md#bounded-refresh)
+after staging validation. Sources are staged, checked and the final difference is
+published atomically; the live table is not cleared.
 
 **Crawled venues include:**
 - Ticketmaster (API)
@@ -154,7 +148,7 @@ This runs:
 - Rönnells Antikvariat
 - Banan-Kompaniet
 - Under Bron
-- and others (see `crawl-all.js` for the full list)
+- and others (see `crawlers/registry.js` for the full list)
 
 ---
 

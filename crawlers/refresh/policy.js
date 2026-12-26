@@ -1,0 +1,111 @@
+import { randomUUID } from 'node:crypto';
+import { classifySimilarity, hasSameSource, hasSharedTicketUrl, mergeTicketSources, scoreEventSimilarity, stockholmDayKey } from '../../dist/deduplication/canonical.js';
+
+const DAY = 86400000;
+export function limits(env = process.env) {
+  const integer = (name, fallback, min, max) => {
+    const value = Number(env[name] ?? fallback);
+    if (!Number.isSafeInteger(value) || value < min || value > max) throw new Error(`Invalid ${name}`);
+    return value;
+  };
+  return {
+    months: integer('REFRESH_FUTURE_MONTHS', 12, 1, 24),
+    graceDays: integer('REFRESH_STALE_GRACE_DAYS', 7, 1, 30),
+    maxEvents: integer('REFRESH_MAX_EVENTS', 10000, 1, 100000),
+    maxObservations: integer('REFRESH_MAX_OBSERVATIONS', 30000, 1, 100000),
+  };
+}
+export function windowFor(now, config) {
+  // Sweden calendar day, including tonight; horizon in calendar months, clamped to end of month.
+  const start = stockholmDayKey(now);
+  const [year, month, day] = start.split('-').map(Number);
+  const last = new Date(Date.UTC(year, month - 1 + config.months + 1, 0)).getUTCDate();
+  const end = new Date(Date.UTC(year, month - 1 + config.months, Math.min(day,last))).toISOString().slice(0,10);
+  return { start, end };
+}
+export function inWindow(row, window) {
+  const date = new Date(row.date);
+  return Number.isFinite(date.getTime()) && stockholmDayKey(date) >= window.start && stockholmDayKey(date) <= window.end;
+}
+const same = (a,b) => hasSameSource(a,b) || hasSharedTicketUrl(a,b) ||
+  (a.venue === b.venue && new Date(a.date).getTime() === new Date(b.date).getTime()) ||
+  (stockholmDayKey(a.date) === stockholmDayKey(b.date) && classifySimilarity(scoreEventSimilarity(a,b)) === 'duplicate');
+export const sourceKey = (row) => JSON.stringify([row.source_platform ?? row.sourcePlatform, row.source_id ?? row.sourceId]);
+export function fromSql(row) {
+  const { id, name, artist, venue, date, time, genre, organizer, price } = row;
+  return { id,name,artist,venue,date:new Date(date).toISOString(),time:time??null,genre,organizer:organizer??null,price:price??null,
+    ticketSources:row.ticket_sources??row.ticketSources??[],sourceId:row.source_id??row.sourceId,sourcePlatform:row.source_platform??row.sourcePlatform };
+}
+// Payload does not include nightly generated timestamps or temporary UUIDs.
+export function stablePayload(row) {
+  return {name:row.name, artist:row.artist, venue:row.venue, date:new Date(row.date).toISOString(), time:row.time??null,
+    genre:row.genre, organizer:row.organizer??null, price:row.price??null, sourceId:row.sourceId, sourcePlatform:row.sourcePlatform,
+    ticketSources:row.ticketSources.map(({platform,url})=>({platform,url})).sort((a,b)=>a.url.localeCompare(b.url)||a.platform.localeCompare(b.platform)) };
+}
+export function updateObservations(previous, crawler, rows, complete, now, config, window) {
+  const entries = new Map(previous.filter(o=>inWindow(o.payload,window)).map(o=>[JSON.stringify([o.crawler,o.source_key]),o]));
+  const seen = new Set();
+  for(const row of rows.filter(r=>inWindow(r,window))) {
+    const key=sourceKey(row), id=JSON.stringify([crawler,key]);
+    // Source IDs are contractually expected; collision is a safe failure, not silent truncation.
+    if(seen.has(id)) throw new Error(`Duplicate source key in ${crawler}`);
+    seen.add(id);
+    entries.set(id,{crawler,source_key:key,payload:stablePayload(row),missing_since:null});
+  }
+  if(complete) for(const [id,o] of entries) {
+    if(o.crawler!==crawler || seen.has(id)) continue;
+    if(o.missing_since && now.getTime()-new Date(o.missing_since).getTime()>=config.graceDays*DAY) entries.delete(id);
+    else if(!o.missing_since) entries.set(id,{...o,missing_since:now.toISOString()});
+  }
+  if(entries.size>config.maxObservations) throw new Error(`Observation cap ${config.maxObservations} exceeded; retaining previous publication`);
+  return [...entries.values()];
+}
+const contentKey = row=>JSON.stringify([row.name,row.artist,row.venue,row.organizer]);
+const canonicalKey = row=>JSON.stringify([row.venue,new Date(row.date).toISOString()]);
+function mergeRows(a,b) {
+  // Keep the first known event, enrich missing fields and combine ticket URLs.
+  // A later matching observation does not overwrite an authoritative existing schedule.
+  return {...a, time:a.time||b.time, genre:a.genre!=='other'?a.genre:b.genre,
+    organizer:a.organizer||b.organizer,price:a.price||b.price,ticketSources:mergeTicketSources(a.ticketSources,b.ticketSources)};
+}
+export function canonicalize(observations, existing, config) {
+  const rows=[];
+  // Group by day for fuzzy comparison, but exact source/URL may identify reschedules.
+  const exact=new Map(), byDay=new Map(), sources=new Map(), urls=new Map();
+  const keys=(r)=>[...new Set(r.ticketSources.map(s=>s.url).filter(Boolean))];
+  for(const o of [...observations].sort((a,b)=>Number(!!a.missing_since)-Number(!!b.missing_since))) {
+    const r=o.payload;
+    const day=stockholmDayKey(r.date); const key=canonicalKey(r);
+    const index=exact.get(key)??sources.get(sourceKey(r))??keys(r).map(k=>urls.get(k)).find(v=>v!==undefined)??(byDay.get(day)||[]).find(i=>same(rows[i],r));
+    let i=index;
+    if(i===undefined){i=rows.length; rows.push({...r}); byDay.set(day,[...(byDay.get(day)||[]),i]);}
+    else rows[i]=mergeRows(rows[i],r);
+    exact.set(key,i);sources.set(sourceKey(r),i);for(const url of keys(r))urls.set(url,i);
+    if(rows.length>config.maxEvents) throw new Error(`Event cap ${config.maxEvents} exceeded; retaining previous publication`);
+  }
+  // Prefer a stable UUID from matching old records; never assign an ID twice.
+  const used = new Set();
+  const result=rows.map(r=>{
+    const old=existing.find(e=>!used.has(e.id)&&hasSameSource(e,r)) || existing.find(e=>!used.has(e.id)&&same(e,r));
+    if(old)used.add(old.id);
+    return {...r,id:old?.id??randomUUID(),genre:r.genre==='other'&&old&&contentKey(old)===contentKey(r)?old.genre:r.genre};
+  });
+  return result;
+}
+export function publication(candidates, previous, markers, complete, now, config, window) {
+  const result=[...candidates]; const ids=new Set(candidates.map(r=>r.id)); const newMarkers=[];
+  for(const row of candidates)newMarkers.push({event_id:row.id,managed:true,missing_since:null});
+  for(const row of previous) {
+    if(ids.has(row.id)||!inWindow(row,window)) continue;
+    if(candidates.some(r=>same(r,row)))continue; // duplicate old canonical row
+    const marker=markers.find(m=>m.event_id===row.id);
+    if(marker?.managed)continue; // absent from all retained source observations or filtered out
+    // Bootstrap old live data without deleting it on partial first refresh.
+    const since=marker?.missing_since??(complete?now.toISOString():null);
+    if(complete&&since&&now.getTime()-new Date(since).getTime()>=config.graceDays*DAY)continue;
+    result.push(row);newMarkers.push({event_id:row.id,managed:false,missing_since:since});
+  }
+  if(result.length>config.maxEvents)throw new Error(`Publication cap ${config.maxEvents} exceeded; retaining previous publication`);
+  const unique=new Set(result.map(canonicalKey));if(unique.size!==result.length)throw new Error('Duplicate venue/date in publication');
+  return {rows:result,markers:newMarkers};
+}

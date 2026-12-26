@@ -1,70 +1,179 @@
 # Stockholm Music Events Crawlers
 
-## Quick Start
+## Run crawlers
 
-**Crawl all sources:**
+Build the TypeScript adapters first (`npm run build`). Configure `.env.local`
+for actual crawls and install Chromium with `npx playwright install chromium`
+for sources that require a browser.
+
 ```bash
-node crawl-all.js
+npm run crawl -- --list             # List 34 registered sources (no credentials needed)
+npm run crawl -- all --dry-run      # Show order and postprocessing without side effects
+npm run crawl -- nalen              # Run one named source
+npm run crawl -- ticketmaster       # Same command for TS/API adapters
+npm run crawl-all                   # Full production pipeline, same as node crawl-all.js
+npm run refresh-data                # Bounded staged refresh (requires one-time setup below)
 ```
 
-**Crawl individual sources** (JS crawlers at project root, spawned as subprocesses):
+Direct CLI crawls write to the configured database. Use an isolated development database only; do not run them against production alongside a refresh. One-source runs do not clear data or perform global pruning, deduplication or
+AI genre inference. Full runs preserve the original order: seven TS sources,
+27 JS venue sources, non-concert pruning, duplicate consolidation, genre inference.
+No crawler has been dropped, merged or rewritten in this organization change.
+In particular, the overlapping B-K/Banankompaniet adapters are retained pending a
+separate coverage/data-quality decision.
+
+## Layout
+
+- `crawlers/registry.js`: single production source list, module paths and exports.
+- `crawlers/cli.js`: named-source CLI, listing and safe dry runs.
+- `crawlers/runner.js`: sequential execution, subprocess lifecycle and timeouts.
+- `crawlers/worker.js`: isolated adapter/postprocessor execution.
+- `crawlers/venues/*.js`: JS venue adapters, each exporting `crawl()`.
+- `src/crawlers/`: existing TS adapters, compiled into `dist/crawlers/`.
+- `crawl-all.js`: thin compatibility entry point used by the existing admin route.
+- `clear-db.js`: unchanged explicit destructive maintenance command; no longer used by refresh.
+
+All crawler workers run from the project directory regardless of the caller's
+working directory. Each gets the existing three-minute deadline. On Linux/macOS
+the entire worker process group is killed on timeout, including browser children;
+the next crawler waits until the previous process closes. TS crawlers now use the
+same isolated lifecycle as JS adapters, rather than a Promise timeout that leaves
+the timed-out operation running. Postprocessing remains best-effort and has no
+new time limit. Full runs retain best-effort completion; single-source CLI runs
+return a non-zero exit status on failure.
+
+The legacy `crawlAllVenues()` TS library function remains available with its
+previous, broader venue selection. It resolves JS adapters through the registry;
+it is not the production daily entry point.
+
+## Migration from root scripts
+
+Replace `node crawl-NAME.js` with `npm run crawl -- NAME`. Drop `-fixed` from the
+old Debaser, Fylkingen and Under Bron names. For example:
+
 ```bash
-node crawl-stadsgarden.js      # Stadsgårdsterminalen (Kollektivet Livet stage)
-node crawl-debaser-fixed.js    # Debaser Nova & Strand
-node crawl-fylkingen-fixed.js  # Fylkingen (requires Playwright)
-node crawl-slakthusen.js       # Slakthusen (Slaktkyrkan, Hus 7, Terrassen, etc.)
-node crawl-fasching.js         # Fasching (requires Playwright)
-node crawl-petsounds.js        # Pet Sounds Bar (requires Playwright)
-node crawl-nalen.js            # Nalen (requires Playwright)
-node crawl-fallan.js           # Fållan (requires Playwright)
-node crawl-sodrateatern.js     # Södra Teatern (requires Playwright)
-node crawl-ronnells.js         # Rönnells Antikvariat
-node crawl-bk.js               # Banankompaniet (B-K) (requires Playwright)
-node crawl-underbron-fixed.js  # Under Bron
-node crawl-broder-tuck.js       # Broder Tuck (spelalive.nu widget, requires Playwright)
+# Before: node crawl-debaser-fixed.js
+npm run crawl -- debaser
+# Before: node crawl-broder-tuck.js
+npm run crawl -- broder-tuck
 ```
 
-The TS crawlers (Ticketmaster API, DICE, Klubb Död, Stockholm Live, Tickster,
-Resident Advisor, Techno i Stockholm) are compiled to `dist/` and invoked from
-`crawl-all.js`; they are not meant to be run as standalone scripts.
+Venue modules are importable adapters, not standalone commands. There is only
+one runner to maintain. Existing `npm run crawl-all` and `node crawl-all.js` remain compatible. The `npm run refresh-data` and `POST /admin/refresh` entry points now invoke the bounded refresh.
 
-## File Structure
+## Add a source
 
-### Main Scripts
-- `crawl-all.js` - Run all crawlers sequentially (TS crawlers first, then JS)
-- `clear-db.js` - Clear all events (used by `npm run refresh-data` and the admin refresh route)
+1. Add a JS adapter under `crawlers/venues/` exporting `async function crawl()`,
+   or a TS adapter under `src/crawlers/`.
+2. Add its stable ID, display name, module path and export name to the registry.
+   Registry module paths are relative to `crawlers/registry.js`; TS paths target
+   compiled `dist/` output.
+3. Keep configuration out of imports where possible; close browser/DB resources
+   in `finally`. Use an existing adapter for parsing conventions.
+4. Update the production coverage assertion in `tests/crawlers/runner.test.js`.
+5. Run `npm run build && npm run test:crawlers`, then test the source against an
+   isolated development database. Never use a production refresh as a smoke test.
 
-### Individual JS Crawlers
-- `crawl-stadsgarden.js` - Stadsgårdsterminalen, a Kollektivet Livet stage (static HTML, Cheerio)
-- `crawl-debaser-fixed.js` - Debaser (static HTML, Cheerio)
-- `crawl-fylkingen-fixed.js` - Fylkingen (JavaScript-rendered, Playwright)
-- `crawl-slakthusen.js` - Slakthusen venues: Slaktkyrkan, Hus 7, Terrassen (static HTML, Cheerio)
-- `crawl-fasching.js` - Fasching jazz club (JavaScript-rendered, Playwright)
-- `crawl-petsounds.js` - Pet Sounds Bar (JavaScript-rendered, Playwright)
-- `crawl-nalen.js` - Nalen (Next.js/React with JSON data, Playwright)
-- `crawl-fallan.js` - Fållan (Webflow with JavaScript, Playwright)
-- `crawl-sodrateatern.js` - Södra Teatern with all stages (JSON-LD data, Playwright)
-- `crawl-ronnells.js` - Rönnells Antikvariat bookshop/venue (static HTML, Cheerio)
-- `crawl-bk.js` - Banankompaniet (B-K) concert venue (Webflow, Playwright)
-- `crawl-underbron-fixed.js` - Under Bron nightclub (static HTML, Cheerio)
-- `crawl-broder-tuck.js` - Broder Tuck / BT Bar (spelalive.nu, ZipperTic widget iframe, Playwright)
+## Offline checks
 
-### TS Crawlers (`src/crawlers/`)
-- `src/crawlers/ticketmaster.ts` - Ticketmaster Discovery API (REST API)
-- `src/crawlers/dice.ts` - DICE ticketing platform (Crawlee + Playwright)
-- `src/crawlers/venues/` - Per-venue TS crawler modules (Klubb Död, Stockholm Live, Tickster, RA, Techno i Stockholm, and others)
+```bash
+npm run build
+npm run test:crawlers
+node --test dist/crawlers/venues/techno-data.test.js dist/normalization/event-time.test.js
+npm run crawl -- --list
+npm run crawl-all -- --dry-run
+```
 
-## Adding New Venues
+These checks make no venue, production database or LLM requests. A real crawl
+still needs separate staging validation with credentials and representative data.
 
-1. Check if venue uses static HTML or JavaScript rendering
-2. For static HTML: Use Cheerio (see `crawl-stadsgarden.js` as template)
-3. For JavaScript: Use Playwright (see `crawl-fylkingen-fixed.js` as template)
-4. Normalize dates to avoid duplicates: `new Date(year, month, day, 20, 0, 0, 0)`
-5. Add to `crawl-all.js` crawlers array
+## Bounded refresh
 
-## Notes
+Nightly HTTP cron still POSTs `/admin/refresh` with the existing bearer token.
+The handler responds asynchronously as before, and refuses overlapping local runs.
+`npm run refresh-data` uses the same worker. The database-level session advisory
+lock also prevents two refresh processes across API replicas. It requires a direct
+PostgreSQL connection; set `REFRESH_DATABASE_URL` to the direct connection to the
+same database if `DATABASE_URL` uses a Neon pooler. Keep credentials in Railway
+secret variables, never in the repo.
 
-- All dates normalized to prevent duplicates (most to 20:00:00.000, some preserve actual event time)
-- Database has unique constraint on (venue, date)
-- Duplicate consolidation and non-concert pruning run automatically at the end of `crawl-all.js`
-- Playwright crawlers (Fylkingen, Fasching, Pet Sounds, Nalen, Fållan, Södra Teatern, B-K, Broder Tuck) require `TMPDIR=/tmp`
+**Before enabling:** back up database, test against an isolated Neon branch or
+local database with representative fixture/source data, then run `npm run build`
+and `npm run db:prepare-refresh` once using the correct direct URL. Preparation
+creates only `sthlm_refresh` metadata tables/functions and is idempotent. It needs
+schema/table creation privileges. This is intentionally a separate migration
+because the old Drizzle migration journal does not contain all existing manual
+migrations. The nightly worker fails safely if setup is absent. Roll back by
+redeploying the previous code only after deciding whether to resume the old
+**delete-first** refresh; do not run both versions together.
+
+The refresh still fetches every source daily (no guarantee of reduced network or
+crawl CPU). Each crawler gets an isolated scratch table set with the same events
+constraints and source-specific writes. A successful, nonempty crawl with zero
+reported failures replaces its observations; an incomplete, empty, crashed or
+timed-out crawler leaves the previous observations intact. A healthy absence
+starts a grace clock. Only a later healthy crawl after grace removes that source's
+missing observations. Cross-source availability keeps the listing alive;
+canonicalization uses existing identity similarity/source/URL rules, preserves
+stable UUIDs and known classifications for unchanged content, then runs existing
+pruning, dedup and genre inference on scratch only. Transactional publication
+changes/deletes only differing live rows and updates refresh metadata together.
+If the final cap, a unique constraint, or a required stage fails, previous live
+publication is left intact. The status endpoint reports the last successful
+publication rather than `created_at` (which now represents original insertion).
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `REFRESH_FUTURE_MONTHS` | 12 | Current Stockholm calendar day through next 12 months; excludes earlier and later dates |
+| `REFRESH_STALE_GRACE_DAYS` | 7 | Grace after first confirmed missing observation; expired only on another healthy crawl |
+| `REFRESH_MAX_EVENTS` | 10000 | Hard canonical live event cap; fail/alert rather than dropping valid listings |
+| `REFRESH_MAX_OBSERVATIONS` | 30000 | Hard source observation cap and per-scratch cumulative insert budget |
+| `REFRESH_BROWSER_CONCURRENCY` | 2 | Crawlee/browser concurrency per worker (1–5); formerly global default 5 |
+
+A large catalog above the cap prevents publication; check logs and explicitly
+adjust the cap/retention instead of silently truncating. Limits are logical row
+counts, not a physical disk byte quota: PostgreSQL WAL/MVCC, indexes, backups and
+replicated observations temporarily use additional storage. Monitor Neon storage
+and normal autovacuum. An abandoned `sthlm_stage_*` schema from a killed refresh
+blocks the next refresh (bounded scratch growth); after verifying no refresh or
+worker is active, inspect and remove the abandoned schema only. Never drop public
+or `sthlm_refresh` as a cleanup shortcut.
+
+**Conservative limitations:** an empty crawl is ambiguous, not proof of complete
+venue closure. Old rows predating source observation tracking are retained until
+a fully healthy refresh establishes absence and the grace expires; they always
+expire outside the date window after successful publication. Existing source IDs
+and venue/date uniqueness can conflate simultaneous shows; a canonical identity
+change or a collision may require staging review. The previous manual review queue
+is preserved for retained live IDs; newly generated review suggestions remain in
+scratch, not migrated. Pruning and genre inference still run, although unchanged
+known classifications are reused. Unknown/rejected decisions are not cached yet.
+Direct legacy/manual crawls are not covered by the refresh lock/caps; use only on
+a development DB. No refresh runs when all sources fail; old rows are left intact
+rather than publishing an empty calendar. This is a staged publication, not a
+changefeed; it can increase scratch writes, and savings are primarily stability
+and reduced live churn, not a promise of reduced Neon compute.
+
+## RAM observations
+
+Each crawler/postprocessor now runs in its own process group and exits before
+another starts. Browser concurrency defaults to 2 for the staged refresh (can
+set 1 to reduce peak further, possibly at the cost of longer crawl; test that the
+three-minute source deadline remains adequate). Per-worker logs `crawler_metrics`
+include runtime and sampled peak sum of process-group RSS on Linux/macOS, including
+Chrome children that stay in the group. RSS includes shared pages and may miss
+short peaks or detached processes; it is **not** Railway container peak usage.
+Compare Railway API service peak/idle memory over several full nights before
+lowering the container cap, and separately move the static frontend off its
+always-on container if metrics justify it. No browser resources are blocked by
+default to avoid changing parser behavior.
+
+Optional disposable PostgreSQL integration test (synthetic sources, never uses
+production credentials): install `embedded-postgres` in a temporary directory,
+set `REFRESH_TEST_PG_MODULE` to its absolute JS module path, then run
+`node tests/integration/refresh-db.mjs` after `npm run build`. It creates a new
+loopback-only test server on port 55439 and a disposable copy of the crawler
+registry. Verifies migration idempotence, unchanged rerun, overlap/stable IDs,
+partial failures, lock contention, processor failure and cap rollback. Do not
+run if port 55439 is already occupied. This does not substitute for a real
+staging crawl of the 34 sources.

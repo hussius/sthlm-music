@@ -18,8 +18,11 @@
     "verify:indexes": "tsx src/scripts/verify-indexes.ts",
     "clear-db": "node clear-db.js",
     "crawl-all": "node crawl-all.js",
-    "refresh-data": "node clear-db.js && node crawl-all.js",
-    "postinstall": "npx playwright install chromium --with-deps"
+    "refresh-data": "node crawlers/refresh/refresh.js",
+    "postinstall": "npx playwright install chromium --with-deps",
+    "crawl": "node crawlers/cli.js",
+    "test:crawlers": "node --test tests/crawlers/*.test.js",
+    "db:prepare-refresh": "node crawlers/refresh/refresh.js --prepare"
   },
   "keywords": [
     "crawler",

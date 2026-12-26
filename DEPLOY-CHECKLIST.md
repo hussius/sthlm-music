@@ -29,7 +29,8 @@
 - [ ] Login: `railway login`
 - [ ] Link project: `railway link`
 - [ ] Run migrations: `railway run npm run db:push`
-- [ ] Initial crawl: `railway run npm run refresh-data` (takes ~30 seconds)
+- [ ] Configure direct `REFRESH_DATABASE_URL` and run `railway run npm run db:prepare-refresh` after staging validation (see [bounded refresh setup](CRAWLERS.md#bounded-refresh))
+- [ ] Initial crawl: `railway run npm run refresh-data`
 
 ### 4️⃣ Frontend (Railway — second service)
 - [ ] In your Railway project: New Service → GitHub Repo → this repo
@@ -68,9 +69,9 @@
 
 ## Daily Crawl Schedule
 
-Every day at 3 AM UTC, Railway runs:
-1. Clear database (`node clear-db.js`)
-2. Crawl all venues (`node crawl-all.js`)
+External cron calls `/admin/refresh` to run the bounded staged refresh:
+1. Stage the source crawls, preserving prior observations on failure
+2. Publish validated changes atomically (no clear-first step)
    - Ticketmaster API, DICE, Klubb Död, Stockholm Live, Tickster, RA, Techno i Stockholm (TS crawlers)
    - Kollektivet Livet, Debaser, Fylkingen, Slakthusen, Fasching, Pet Sounds, Nalen,
      Fållan, Södra Teatern, Rönnells, Banan-Kompaniet, Under Bron, and more (JS crawlers)
@@ -104,7 +105,7 @@ git push
 - Check Railway logs: `railway logs`
 - Test API: `curl https://your-railway-url/api/events`
 - Check browser console for CORS errors
-- Verify database has data: `railway run node clear-db.js && railway run node crawl-all.js`
+- Verify database has data via `/api/events` and refresh logs (do not clear the live database)
 
 **Cron not running:**
 - Check Railway "Observability" → "Cron" tab

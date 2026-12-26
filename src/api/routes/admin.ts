@@ -2,7 +2,7 @@
  * Admin routes — protected by ADMIN_SECRET token.
  *
  * POST /admin/refresh
- *   Clears the DB and re-crawls all venues + Ticketmaster.
+ *   Stages a bounded refresh and publishes validated changes atomically.
  *   Used by external cron services (e.g. cron-job.org) and for manual runs.
  *   Requires header: Authorization: Bearer <ADMIN_SECRET>
  */
@@ -11,6 +11,7 @@ import { FastifyInstance } from 'fastify';
 import { spawn } from 'child_process';
 
 export async function adminRoutes(fastify: FastifyInstance) {
+  let running = false;
   fastify.post('/admin/refresh', async (request, reply) => {
     const secret = process.env.ADMIN_SECRET;
 
@@ -25,11 +26,14 @@ export async function adminRoutes(fastify: FastifyInstance) {
       return reply.code(401).send({ error: 'Unauthorized' });
     }
 
+    if (running) return reply.code(409).send({ status: 'refresh already running' });
+    running = true;
+
     // Respond immediately — crawl runs in background
     reply.code(202).send({ status: 'refresh started', startedAt: new Date().toISOString() });
 
     // Spawn with real-time log piping so output appears in Railway logs immediately
-    const child = spawn('sh', ['-c', 'node clear-db.js && node crawl-all.js'], {
+    const child = spawn(process.execPath, ['crawlers/refresh/refresh.js'], {
       cwd: process.cwd(),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -37,7 +41,9 @@ export async function adminRoutes(fastify: FastifyInstance) {
     child.stdout.on('data', (chunk: Buffer) => process.stdout.write(chunk));
     child.stderr.on('data', (chunk: Buffer) => process.stderr.write(chunk));
 
+    child.on('error', error => { running = false; fastify.log.error(error, 'Admin refresh failed to start'); });
     child.on('close', (code: number) => {
+      running = false;
       fastify.log.info(`Admin refresh finished with exit code ${code}`);
     });
   });

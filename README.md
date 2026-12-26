@@ -38,25 +38,23 @@ Frontend runs on `http://localhost:5173`, API on `http://localhost:3000`.
 
 ## Crawlers
 
-Individual crawlers live in `crawl-*.js` at the project root. `crawl-all.js` runs them all in sequence.
+All 34 production crawlers are listed in `crawlers/registry.js`. Venue adapters
+live under `crawlers/venues/`, with the existing TypeScript adapters under
+`src/crawlers/`. One runner handles both kinds sequentially.
 
-| Script | Source | Venue(s) |
-|---|---|---|
-| `crawl-nalen.js` | nalen.com | Nalen |
-| `crawl-stadsgarden.js` | stadsgardsterminalen.com | Kollektivet Livet |
-| `crawl-banan-kompaniet.js` | b-k.se | Banankompaniet |
-| `crawl-fasching.js` | fasching.se | Fasching |
-| `crawl-debaser-fixed.js` | debaser.se | Debaser Nova, Debaser Strand |
-| `crawl-slakthusen.js` | slaktkyrkan.com | Slaktkyrkan, Hus 7, Terrassen |
-| `crawl-fallan.js` | fallan.se | Fållan |
-| `crawl-petsounds.js` | petsounds.se | Pet Sounds |
-| `crawl-ronnells.js` | ronnells.se | Rönnells Antikvariat |
-| `crawl-sodrateatern.js` | sodrateatern.com | Södra Teatern |
-| `crawl-fylkingen-fixed.js` | fylkingen.se | Fylkingen |
-| `crawl-bk.js` | b-k.se | Banankompaniet (B-K) |
-| `crawl-underbron-fixed.js` | underbron.se | Under Bron |
+```bash
+npm run build                       # Required before crawling
+npm run crawl -- --list              # Names only; no secrets or network required
+npm run crawl -- nalen               # One source, without postprocessing or clearing
+npm run crawl -- all --dry-run       # Inspect the complete plan without writes
+npm run crawl-all                   # Legacy direct-write diagnostic (not a production refresh)
+npm run test:crawlers               # Offline registry and runner tests (after build)
+```
 
-To add a new venue, create a `crawl-<venue>.js` and add it to `crawl-all.js`.
+`node crawl-all.js` remains available for direct-write diagnostics on an isolated development database.
+`npm run refresh-data` now stages the full source crawl and publishes only changed events,
+retaining healthy records if a crawler fails. See [Bounded refresh](CRAWLERS.md#bounded-refresh)
+for one-time setup, retention/caps, and deployment cautions. `clear-db` remains an explicit destructive maintenance command.
 
 ## Database
 
@@ -69,4 +67,4 @@ npm run db:push     # Push schema changes
 
 ## Deployment
 
-Hosted on Railway. Two services: API/backend and the static frontend. Both deploy automatically from the `main` branch. A Railway cron job runs `npm run refresh-data` (clear + re-crawl) every night at 03:00.
+Hosted on Railway. Two services: API/backend and the static frontend. Both deploy automatically from the `main` branch. The external nightly cron calls `POST /admin/refresh` to run bounded refresh. See the [one-time setup](CRAWLERS.md#bounded-refresh) before deploying.

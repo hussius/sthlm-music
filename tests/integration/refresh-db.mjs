@@ -1,0 +1,29 @@
+// Opt-in local integration test; install embedded-postgres separately, never using production credentials.
+const {default:EmbeddedPostgres}=await import(process.env.REFRESH_TEST_PG_MODULE||'embedded-postgres');
+import { mkdtemp, mkdir, cp, symlink, writeFile, readFile } from 'node:fs/promises';
+import { resolve,join,dirname } from 'node:path';
+import { spawn } from 'node:child_process';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
+const root=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
+const tmp=await mkdtemp(join(tmpdir(),'sthlm-refresh-fixture-'));
+const port=55439;
+const keepalive=setInterval(()=>{},1000);
+const pg=new EmbeddedPostgres({databaseDir:join(tmp,'data'),user:'test',password:'test-only',port,persistent:false,autoRehydrateSymlinks:true,onLog:console.log,onError:e=>console.error(e)});
+const base=join(tmp,'app');await mkdir(base);
+await cp(join(root,'crawlers'),join(base,'crawlers'),{recursive:true});await cp(join(root,'dist'),join(base,'dist'),{recursive:true});await symlink(join(root,'node_modules'),join(base,'node_modules'));await cp(join(root,'package.json'),join(base,'package.json'));
+// Replace only registry in disposable copy. No real venue or LLM calls can occur.
+await writeFile(join(base,'crawlers','registry.js'),`export const crawlers=['one','two'].map(id=>({id,name:id}));export const postprocessors=['prune','deduplicate','genres'].map(id=>({id,name:id}));export async function invoke(entry){ if(!crawlers.includes(entry)){if(process.env.FIXTURE_MODE==='postfail'&&entry.id==='prune')throw new Error('fixture prune failed');return;}const {default:postgres}=await import('postgres');const sql=postgres(process.env.DATABASE_URL,{max:1});try{const mode=process.env.FIXTURE_MODE;if(mode==='partial'&&entry.id==='two')return {success:0,failed:1};const ids=entry.id==='one'?['a','shared']:['b','shared'];for(const id of ids){const day=new Date(Date.now()+15*86400000);day.setUTCHours(19,0,0,0);const date=day.toISOString();await sql\x60INSERT INTO events(name,artist,venue,date,genre,ticket_sources,source_id,source_platform) VALUES(\x24{id},\x24{id},\x24{id},\x24{date},'other',\x24{sql.json([{platform:'fixture',url:'https://example.test/'+id,addedAt:new Date().toISOString()}])},\x24{id},'fixture')\x60;}return {success:ids.length,failed:0};}finally{await sql.end()}}`);
+function run(args=[],mode='full',overrides={}){return new Promise((resolve,reject)=>{const child=spawn(process.execPath,['crawlers/refresh/refresh.js',...args],{cwd:base,env:{PATH:process.env.PATH,DATABASE_URL:'postgresql://test:test-only@127.0.0.1:55439/postgres',FIXTURE_MODE:mode,...overrides},stdio:['ignore','pipe','pipe']});let out='';child.stdout.on('data',d=>out+=d);child.stderr.on('data',d=>out+=d);child.on('close',code=>{console.log(out);resolve({code,out})});child.on('error',reject);});}
+try{await pg.initialise();await writeFile(join(tmp,'data','postgresql.conf'),"\nunix_socket_directories = ''\nlisten_addresses = '127.0.0.1'\n",{flag:'a'});await pg.start();const client=pg.getPgClient();await client.connect();try{
+ await client.query(`CREATE TABLE events(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),name text NOT NULL,artist text NOT NULL,venue text NOT NULL,date timestamptz NOT NULL,time text,genre text NOT NULL,organizer text,price text,ticket_sources jsonb NOT NULL,source_id text NOT NULL,source_platform text NOT NULL,created_at timestamptz DEFAULT now() NOT NULL,updated_at timestamptz DEFAULT now() NOT NULL,UNIQUE(venue,date));CREATE TABLE review_queue(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),event_id_1 uuid REFERENCES events(id) ON DELETE CASCADE,event_id_2 uuid REFERENCES events(id) ON DELETE CASCADE,artist_similarity integer,name_similarity integer,status text DEFAULT 'pending',created_at timestamptz DEFAULT now(),reviewed_at timestamptz,reviewed_by text);`);
+ assert.equal((await run(['--prepare'])).code,0); assert.equal((await run(['--prepare'])).code,0);
+ const first=await run();assert.equal(first.code,0);const a=(await client.query('select id,name from events order by name')).rows;assert.equal(a.length,3);const count=(await client.query('select count(*) from sthlm_refresh.observations')).rows[0].count;assert.equal(count,'4');
+ const repeat=await run();assert.equal(repeat.code,0);assert.match(repeat.out,/"changed":0/);assert.deepEqual((await client.query('select id,name from events order by name')).rows,a);
+ await client.query('select pg_advisory_lock(674203851)');try{assert.equal((await run()).code,2);}finally{await client.query('select pg_advisory_unlock(674203851)');}
+ const second=await run([],'partial');assert.equal(second.code,0);assert.deepEqual((await client.query('select id,name from events order by name')).rows,a); assert.equal((await client.query('select partial from sthlm_refresh.status')).rows[0].partial,true);
+ const failure=await run([],'postfail');assert.notEqual(failure.code,0);assert.deepEqual((await client.query('select id,name from events order by name')).rows,a);
+ const cap=await run([],'full',{REFRESH_MAX_EVENTS:'1'});assert.notEqual(cap.code,0);assert.deepEqual((await client.query('select id,name from events order by name')).rows,a);assert.equal((await client.query("select count(*) from pg_namespace where nspname like 'sthlm_stage_%'")).rows[0].count,'0');
+ console.log('REAL POSTGRES: migration twice, unchanged refresh, lock contention, partial refresh, failure rollback, stable IDs, overlap dedup, cap rollback & scratch cleanup passed');
+ }finally{await client.end()}}finally{clearInterval(keepalive);await pg.stop().catch(()=>{});}
