@@ -189,3 +189,17 @@ text) and JSONB columns in fresh schemas. It validates every source array and
 rejects malformed entries rather than losing ticket links. The disposable DB
 fixture defaults to the deployed TEXT shape; also run with
 `REFRESH_TEST_TICKET_COLUMN=jsonb` to verify native JSONB.
+
+## Classifier model and request budget
+
+Both genre inference and non-concert pruning default to `claude-haiku-5-5`,
+explicitly disable thinking, and use low effort (official [thinking
+docs](https://platform.claude.com/docs/en/build-with-claude/thinking/turn-off)).
+`EVENT_CLASSIFIER_MODEL` can be set to `claude-haiku-4-5` for rollback.
+`EVENT_CLASSIFIER_MAX_BATCHES` defaults to 20 per stage (1–40 permitted),
+50 listings per request, max 24 KB prompt and 2,048 output tokens; timeout
+30 seconds, no automatic retries. Remaining or unparseable listings are kept
+/prior classification unchanged. A provider error aborts the staged publication.
+Only the two classification workers receive the Anthropic key; crawler and
+deduplication workers cannot use it. Logs contain model, stage, token counts, stop reason and counts only, not raw
+classifier responses or prompts. No request is sent without an API key.

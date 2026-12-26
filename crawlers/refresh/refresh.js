@@ -25,7 +25,7 @@ const schema='sthlm_stage_'+randomBytes(8).toString('hex');
 const concurrency=Number(process.env.REFRESH_BROWSER_CONCURRENCY??'2');
 if(!Number.isInteger(concurrency)||concurrency<1||concurrency>5)throw new Error('Invalid REFRESH_BROWSER_CONCURRENCY (1–5)');
 const stageUrl=stagingUrl(url,schema);
-const env={...process.env,DATABASE_URL:stageUrl.toString(),REFRESH_STAGED:'1',REFRESH_SCHEMA:schema,CRAWL_CONCURRENCY:String(concurrency)};
+const env={...process.env,DATABASE_URL:stageUrl.toString(),REFRESH_DATABASE_URL:'',ANTHROPIC_API_KEY:'',REFRESH_STAGED:'1',REFRESH_SCHEMA:schema,CRAWL_CONCURRENCY:String(concurrency)};
 let session,locked=false,created=false;
 const table=(name)=>sql(`${schema}.${name}`);
 const now=new Date(),window=windowFor(now,config);
@@ -91,7 +91,9 @@ try {
         await session`INSERT INTO ${table('events')} ${sql(rows,columns)}`;
       }
       for(const stage of postprocessors){
-        const result=await runWorker(stage,{env,sampleMemory:true,timeoutMs:10*60*1000});
+        const classifierStage=stage.id==='prune'||stage.id==='genres';
+        const stageEnv=classifierStage?{...env,ANTHROPIC_API_KEY:process.env.ANTHROPIC_API_KEY||''}:env;
+        const result=await runWorker(stage,{env:stageEnv,sampleMemory:true,timeoutMs:10*60*1000});
         if(!result.success)throw new Error(`${stage.id} failed; retaining previous publication`);
       }
       await verifyLock();
