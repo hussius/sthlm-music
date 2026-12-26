@@ -183,3 +183,9 @@ registry. Verifies migration idempotence, unchanged rerun, overlap/stable IDs,
 partial failures, lock contention, processor failure and cap rollback. Do not
 run if port 55439 is already occupied. This does not substitute for a real
 staging crawl of the 34 sources.
+
+The refresh supports the deployed TEXT `ticket_sources` column (JSON array as
+text) and JSONB columns in fresh schemas. It validates every source array and
+rejects malformed entries rather than losing ticket links. The disposable DB
+fixture defaults to the deployed TEXT shape; also run with
+`REFRESH_TEST_TICKET_COLUMN=jsonb` to verify native JSONB.

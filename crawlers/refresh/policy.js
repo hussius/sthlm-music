@@ -31,16 +31,36 @@ const same = (a,b) => hasSameSource(a,b) || hasSharedTicketUrl(a,b) ||
   (a.venue === b.venue && new Date(a.date).getTime() === new Date(b.date).getTime()) ||
   (stockholmDayKey(a.date) === stockholmDayKey(b.date) && classifySimilarity(scoreEventSimilarity(a,b)) === 'duplicate');
 export const sourceKey = (row) => JSON.stringify([row.source_platform ?? row.sourcePlatform, row.source_id ?? row.sourceId]);
+/** The deployed Neon schema stores JSON arrays as TEXT, while new schemas
+ * may use JSONB. Decode both representations; malformed values must abort
+ * publication rather than silently erase ticket links. Never log the JSON. */
+export function decodeTicketSources(value) {
+  let decoded=value;
+  if(typeof decoded==='string') {
+    try { decoded=JSON.parse(decoded); }
+    catch { throw new Error('Invalid ticket_sources JSON; refusing publication'); }
+  }
+  if(!Array.isArray(decoded))throw new Error('Invalid ticket_sources: expected JSON array; refusing publication');
+  for(const entry of decoded) {
+    if(!entry || typeof entry!=='object' || Array.isArray(entry) ||
+       typeof entry.platform!=='string' || !entry.platform.trim() ||
+       typeof entry.url!=='string' || !entry.url.trim() ||
+       (entry.addedAt!==undefined && typeof entry.addedAt!=='string')) {
+      throw new Error('Invalid ticket source entry; refusing publication');
+    }
+  }
+  return decoded;
+}
 export function fromSql(row) {
   const { id, name, artist, venue, date, time, genre, organizer, price } = row;
   return { id,name,artist,venue,date:new Date(date).toISOString(),time:time??null,genre,organizer:organizer??null,price:price??null,
-    ticketSources:row.ticket_sources??row.ticketSources??[],sourceId:row.source_id??row.sourceId,sourcePlatform:row.source_platform??row.sourcePlatform };
+    ticketSources:decodeTicketSources(row.ticket_sources??row.ticketSources),sourceId:row.source_id??row.sourceId,sourcePlatform:row.source_platform??row.sourcePlatform };
 }
 // Payload does not include nightly generated timestamps or temporary UUIDs.
 export function stablePayload(row) {
   return {name:row.name, artist:row.artist, venue:row.venue, date:new Date(row.date).toISOString(), time:row.time??null,
     genre:row.genre, organizer:row.organizer??null, price:row.price??null, sourceId:row.sourceId, sourcePlatform:row.sourcePlatform,
-    ticketSources:row.ticketSources.map(({platform,url})=>({platform,url})).sort((a,b)=>a.url.localeCompare(b.url)||a.platform.localeCompare(b.platform)) };
+    ticketSources:decodeTicketSources(row.ticketSources).map(({platform,url})=>({platform,url})).sort((a,b)=>a.url.localeCompare(b.url)||a.platform.localeCompare(b.platform)) };
 }
 export function updateObservations(previous, crawler, rows, complete, now, config, window) {
   const entries = new Map(previous.filter(o=>inWindow(o.payload,window)).map(o=>[JSON.stringify([o.crawler,o.source_key]),o]));

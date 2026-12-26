@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {limits,windowFor,inWindow,updateObservations,canonicalize,publication,stablePayload} from '../../crawlers/refresh/policy.js';
+import {limits,windowFor,inWindow,updateObservations,canonicalize,publication,stablePayload,fromSql,decodeTicketSources} from '../../crawlers/refresh/policy.js';
 const config=limits({}); const now=new Date('2027-01-15T10:00:00Z'); const window=windowFor(now,config);
 const r=(id,date='2027-02-01T19:00:00Z',more={})=>({id:'existing-'+id,name:'Band '+id,artist:'Band '+id,venue:'Venue '+id,date,time:'20:00',genre:'other',organizer:null,price:null,sourceId:id,sourcePlatform:'test',ticketSources:[{platform:'test',url:'https://example.com/'+id,addedAt:'old'}],...more});
 const observe=(old,source,rows,complete=true,at=now,c=config)=>updateObservations(old,source,rows,complete,at,c,windowFor(at,c));
@@ -44,4 +44,23 @@ test('expired managed row removed, legacy unknown retained until healthy grace, 
 });
 test('invalid limits rejected, duplicate source key rejected',()=>{
  assert.throws(()=>limits({REFRESH_MAX_EVENTS:'0'}));assert.throws(()=>observe([],'source',[r('a'),r('a')]),/Duplicate source key/);
+});
+
+
+test('real Neon TEXT JSON arrays and native JSONB decode identically, preserving tickets',()=>{
+ const tickets=[{platform:'ticketmaster',url:'https://example.test/ticket?show=42&zone=se',addedAt:'2026-12-26T01:02:03.000Z'}, {platform:'venue-direct',url:'https://example.test/venue',addedAt:'2026-12-26T02:03:04.000Z'}];
+ const row={...r('a'),ticketSources:undefined,source_id:'a',source_platform:'ticketmaster'};
+ const textRow=fromSql({...row,ticket_sources:JSON.stringify(tickets)});
+ const jsonbRow=fromSql({...row,ticket_sources:tickets});
+ assert.deepEqual(textRow,jsonbRow);assert.deepEqual(textRow.ticketSources,tickets);
+ const obs=observe([],'source',[textRow]);const old={...textRow,id:'stable-id',genre:'rock'};
+ const next=canonicalize(obs,[old],config)[0];assert.equal(next.id,'stable-id');assert.equal(next.genre,'rock');
+ assert.deepEqual(stablePayload(next).ticketSources,tickets.map(({url,platform})=>({url,platform})));
+});
+test('malformed ticket values fail closed, never silently replace with an empty list',()=>{
+ for(const value of [undefined,null,'broken', '{}', '"[]"', {},[null],[{platform:'x'}],[{platform:'',url:'https://example.test'}],[{platform:'x',url:''}],[{platform:'x',url:'https://example.test',addedAt:123}]]) {
+  assert.throws(()=>decodeTicketSources(value),/Invalid ticket/);
+ }
+ assert.deepEqual(decodeTicketSources('[]'),[]);
+ assert.throws(()=>fromSql({...r('a'),ticket_sources:'not-json'}),/Invalid ticket/);
 });
