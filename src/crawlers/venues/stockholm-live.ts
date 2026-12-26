@@ -94,9 +94,10 @@ function parseJsonLd($: any): any | null {
   return found;
 }
 
-export async function crawlStockholmLive(): Promise<{ success: number; failed: number }> {
+export async function crawlStockholmLive(): Promise<{ success: number; failed: number; excluded?: number }> {
   let success = 0;
   let failed = 0;
+  let excluded = 0;
 
   for (const site of SITES) {
     const listingUrl = `${site.base}${LISTING_SUFFIX}`;
@@ -129,10 +130,11 @@ export async function crawlStockholmLive(): Promise<{ success: number; failed: n
       },
     });
 
-    await listingCrawler.run([listingUrl]);
+    failed += (await listingCrawler.run([listingUrl])).requestsFailed;
 
     if (eventUrls.length === 0) {
       log.warning(`Stockholm Live: no event links found for ${site.venueName}`);
+      failed++; // ambiguous partial coverage of a multi-site source
       continue;
     }
 
@@ -205,7 +207,8 @@ export async function crawlStockholmLive(): Promise<{ success: number; failed: n
             `Stockholm Live: normalization failed for ${request.url}:`,
             (normalized as any).errors,
           );
-          failed++;
+          if (normalized.expectedExclusion) excluded++;
+          else failed++;
           return;
         }
 
@@ -221,9 +224,9 @@ export async function crawlStockholmLive(): Promise<{ success: number; failed: n
       },
     });
 
-    await eventCrawler.run(eventUrls);
+    failed += (await eventCrawler.run(eventUrls)).requestsFailed;
   }
 
-  log.info(`Stockholm Live crawl complete: ${success} success, ${failed} failed`);
-  return { success, failed };
+  log.info(`Stockholm Live crawl complete: ${success} success, ${failed} failed, ${excluded} excluded`);
+  return { success, failed, excluded };
 }

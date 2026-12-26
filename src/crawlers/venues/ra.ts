@@ -56,9 +56,10 @@ function raGenreToCanonical(raGenres: string[]): string {
   return 'electronic'; // RA is predominantly electronic
 }
 
-export async function crawlRA(): Promise<{ success: number; failed: number }> {
+export async function crawlRA(): Promise<{ success: number; failed: number; excluded?: number }> {
   let success = 0;
   let failed = 0;
+  let excluded = 0;
 
   const today = new Date();
   const sixMonthsAhead = new Date(today);
@@ -91,25 +92,29 @@ export async function crawlRA(): Promise<{ success: number; failed: number }> {
 
     if (!res.ok) {
       log.error(`RA: API error ${res.status} on page ${page}`);
+      failed++;
       break;
     }
 
     const json = await (res.json() as Promise<any>);
     const listings = json?.data?.eventListings;
 
-    if (!listings) {
+    if (!listings || !Number.isSafeInteger(listings.totalResults) || listings.totalResults<0 || !Array.isArray(listings.data)) {
       log.error('RA: unexpected response shape');
+      failed++;
+      break;
+    }
+    if (Array.isArray(json.errors) && json.errors.length) failed++;
+    totalResults = listings.totalResults;
+    const items: any[] = listings.data;
+    if (items.length === 0) {
+      if (fetched < totalResults) failed++;
       break;
     }
 
-    totalResults = listings.totalResults ?? 0;
-    const items: any[] = listings.data ?? [];
-
-    if (items.length === 0) break;
-
     for (const listing of items) {
       const event = listing.event;
-      if (!event) continue;
+      if (!event) { failed++; continue; }
 
       const name: string = (event.title || '').trim();
       const startTime: string = event.startTime || listing.listingDate || '';
@@ -143,7 +148,8 @@ export async function crawlRA(): Promise<{ success: number; failed: number }> {
 
       if (!normalized.success) {
         log.warning(`RA: normalization failed for "${name}":`, (normalized as any).errors);
-        failed++;
+        if (normalized.expectedExclusion) excluded++;
+        else failed++;
         continue;
       }
 
@@ -165,6 +171,6 @@ export async function crawlRA(): Promise<{ success: number; failed: number }> {
     await new Promise(r => setTimeout(r, 300));
   }
 
-  log.info(`RA crawl complete: ${success} success, ${failed} failed`);
-  return { success, failed };
+  log.info(`RA crawl complete: ${success} success, ${failed} failed, ${excluded} excluded`);
+  return { success, failed, excluded };
 }

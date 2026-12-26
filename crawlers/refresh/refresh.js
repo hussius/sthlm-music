@@ -70,11 +70,18 @@ try {
         const result=await runWorker(entry,{env,sampleMemory:true});
         await verifyLock();
         if(result.code===78)throw new Error(`${entry.id}: staging isolation verification failed; aborting publication`);
-        const healthy=result.code===0&&!result.timedOut;complete&&=healthy;
-        if(!healthy){console.warn(`${entry.id}: incomplete or failed; retaining prior observations`);continue;}
+        // Accept valid positive observations from a graceful partial worker;
+        // never infer missing/expired offerings from an incomplete snapshot.
+        const reportedComplete=result.code===0&&!result.timedOut;
+        const partial=result.code===2&&!result.timedOut;
         const [budget]=await session`SELECT used,hard_limit FROM ${table('budget')}`;
         if(budget.used>=budget.hard_limit)throw new Error(`Staging budget exhausted in ${entry.id}; no publication`);
-        const rows=(await session`SELECT * FROM ${table('events')}`).map(fromSql);
+        if(!reportedComplete&&!partial){complete=false;console.warn(`${entry.id}: empty, crashed or failed; retaining prior observations`);continue;}
+        const rows=(await session`SELECT * FROM ${table('events')}`).map(fromSql).filter(r=>inWindow(r,window));
+        const healthy=reportedComplete&&rows.length>0;
+        complete&&=healthy;
+        if(!rows.length){console.warn(`${entry.id}: no usable in-window rows; retaining prior observations`);continue;}
+        if(!healthy)console.warn(`${entry.id}: partial; incorporating ${rows.length} observed records without inferring absence`);
         observations=updateObservations(observations,entry.id,rows,healthy,now,config,window);
         usable+=rows.length;
       }
@@ -118,6 +125,16 @@ try {
         }
         const removed=previous.filter(r=>!newIds.has(r.id)).map(r=>r.id);
         if(removed.length)await session`DELETE FROM public.events WHERE id IN ${sql(removed)}`;
+        // PostgreSQL's venue/date unique index is NOT deferrable. A valid final
+        // plan can still hit a transient conflict when two retained UUIDs move
+        // between slots. Park only changed keys on unique temporary venues
+        // inside this transaction, then perform final updates. IDs and review
+        // foreign keys are preserved, and other sessions never see parked rows.
+        // If any write fails the entire transaction rolls back.
+        const moves=plan.rows.filter(r=>{const old=oldMap.get(r.id);return old&&(old.venue!==r.venue||new Date(old.date).getTime()!==new Date(r.date).getTime());});
+        const prefix=`__sthlm_refresh_${schema}_`;
+        if([...previous,...plan.rows].some(r=>r.venue.startsWith(prefix)))throw new Error('Temporary venue namespace collision; refusing publication');
+        for(const r of moves)await session`UPDATE public.events SET venue=${prefix+r.id} WHERE id=${r.id}`;
         let changed=0;
         for(const r of plan.rows){const old=oldMap.get(r.id);if(old&&JSON.stringify(stablePayload(r))===JSON.stringify(stablePayload(old)))continue;
           const row=toSql(r,old); row.ticket_sources=sql.json(row.ticket_sources);

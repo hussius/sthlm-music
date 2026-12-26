@@ -131,9 +131,10 @@ async function extractEventsFromPage(): Promise<ExtractedEvent[]> {
   return events;
 }
 
-export async function crawlTechnoiStockholm(): Promise<{ success: number; failed: number }> {
+export async function crawlTechnoiStockholm(): Promise<{ success: number; failed: number; excluded?: number }> {
   let success = 0;
   let failed = 0;
+  let excluded = 0;
 
   log.info('Techno i Stockholm: fetching page and extracting events...');
 
@@ -172,7 +173,8 @@ export async function crawlTechnoiStockholm(): Promise<{ success: number; failed
 
     if (!normalized.success) {
       log.warning(`Techno i Stockholm: normalization failed for "${evt.title}":`, (normalized as any).errors);
-      failed++;
+      if (normalized.expectedExclusion) excluded++;
+      else failed++;
       continue;
     }
 
@@ -188,6 +190,6 @@ export async function crawlTechnoiStockholm(): Promise<{ success: number; failed
     }
   }
 
-  log.info(`Techno i Stockholm crawl complete: ${success} success, ${failed} failed`);
-  return { success, failed };
+  log.info(`Techno i Stockholm crawl complete: ${success} success, ${failed} failed, ${excluded} excluded`);
+  return { success, failed, excluded };
 }

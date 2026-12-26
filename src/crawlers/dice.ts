@@ -62,9 +62,10 @@ function parseDICEDateTime(dateStr: string, timeStr?: string): Date {
 /**
  * Crawl DICE website for Stockholm music events
  */
-export async function crawlDICE(): Promise<{ success: number; failed: number }> {
+export async function crawlDICE(): Promise<{ success: number; failed: number; excluded?: number }> {
   let success = 0;
   let failed = 0;
+  let excluded = 0;
 
   const crawler = new PlaywrightCrawler({
     maxConcurrency: config.CRAWL_CONCURRENCY,
@@ -81,6 +82,7 @@ export async function crawlDICE(): Promise<{ success: number; failed: number }> 
         });
       } catch (error) {
         log.error(`Failed to load DICE events: ${error}`);
+        failed++;
         return;
       }
 
@@ -194,7 +196,8 @@ export async function crawlDICE(): Promise<{ success: number; failed: number }> 
 
         if (!normalized.success) {
           log.warning('Failed to normalize DICE event:', normalized.errors);
-          failed++;
+          if (normalized.expectedExclusion) excluded++;
+          else failed++;
           continue;
         }
 
@@ -218,8 +221,8 @@ export async function crawlDICE(): Promise<{ success: number; failed: number }> 
 
   await crawler.run([DICE_STOCKHOLM_URL]);
 
-  log.info(`DICE crawl complete: ${success} success, ${failed} failed`);
-  return { success, failed };
+  log.info(`DICE crawl complete: ${success} success, ${failed} failed, ${excluded} excluded`);
+  return { success, failed, excluded };
 }
 
 // Run if called directly

@@ -24,8 +24,17 @@ try {
   if (result !== undefined) console.log(result);
   // Imported TS crawlers keep a shared DB pool; this isolated worker is finished.
   if (process.env.REFRESH_STAGED === '1' && crawlers.includes(entry)) {
-    // Empty or partial reports cannot prove a source disappeared.
-    process.exit(result?.success > 0 && result?.failed === 0 ? 0 : 2);
+    // Distinguish graceful partial nonempty results from empty/ambiguous
+    // reports and crashes. Only the former can contribute positive rows.
+    if (!Number.isSafeInteger(result?.success) || result.success < 0 ||
+        !Number.isSafeInteger(result?.failed) || result.failed < 0 ||
+        (result.excluded !== undefined && (!Number.isSafeInteger(result.excluded) || result.excluded < 0))) {
+      console.error('Invalid crawler result counters; refusing observations');
+      process.exit(1);
+    }
+    const exit = result.success === 0 ? 3 : result.failed === 0 ? 0 : 2;
+    console.log(JSON.stringify({event:'source_report',crawler:entry.id,success:result.success,failed:result.failed,excluded:result.excluded??0,status:exit===0?'complete':exit===2?'partial':'empty'}));
+    process.exit(exit);
   }
   process.exit(0);
 } catch (error) {

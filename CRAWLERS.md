@@ -116,14 +116,20 @@ redeploying the previous code only after deciding whether to resume the old
 The refresh still fetches every source daily (no guarantee of reduced network or
 crawl CPU). Each crawler gets an isolated scratch table set with the same events
 constraints and source-specific writes. A successful, nonempty crawl with zero
-reported failures replaces its observations; an incomplete, empty, crashed or
-timed-out crawler leaves the previous observations intact. A healthy absence
+real failures replaces its observations. Expected policy exclusions (including
+past dates and known non-concert rules) are reported separately from malformed,
+fetch and save failures. A graceful partial crawl upserts positive observed rows
+but retains all missing prior observations and their grace clocks. Empty, crashed,
+timed-out or invalid-result crawlers leave previous observations intact. A healthy absence
 starts a grace clock. Only a later healthy crawl after grace removes that source's
 missing observations. Cross-source availability keeps the listing alive;
 canonicalization uses existing identity similarity/source/URL rules, preserves
 stable UUIDs and known classifications for unchanged content, then runs existing
 pruning, dedup and genre inference on scratch only. Transactional publication
 changes/deletes only differing live rows and updates refresh metadata together.
+Event slot swaps park changed venue/date keys on unique temporary venues inside the
+transaction before final updates; the real unique index remains enforced, UUIDs
+and review foreign keys remain unchanged. Other sessions never see parked rows.
 If the final cap, a unique constraint, or a required stage fails, previous live
 publication is left intact. The status endpoint reports the last successful
 publication rather than `created_at` (which now represents original insertion).
@@ -203,3 +209,10 @@ docs](https://platform.claude.com/docs/en/build-with-claude/thinking/turn-off)).
 Only the two classification workers receive the Anthropic key; crawler and
 deduplication workers cannot use it. Logs contain model, stage, token counts, stop reason and counts only, not raw
 classifier responses or prompts. No request is sent without an API key.
+
+Expected rule exclusions are not proof that the content rules are perfect: broad
+terms such as `movie`/`cinema` still produce observed band-name false positives.
+These parser/content rules are unchanged by this refactor. The fixtures cover
+observed Tickster counters (372 accepted, 119 deterministic exclusions, zero
+real failures), positive partial upserts, empty protection, and a real unique
+index collision from a valid event-slot swap with retained review foreign keys.

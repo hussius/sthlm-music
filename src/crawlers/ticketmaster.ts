@@ -23,6 +23,7 @@ import { config } from '../config/env.js';
 export interface CrawlResult {
   success: number;
   failed: number;
+  excluded?: number;
 }
 
 /**
@@ -104,6 +105,7 @@ export async function crawlTicketmaster(): Promise<CrawlResult> {
 
   let success = 0;
   let failed = 0;
+  let excluded = 0;
   let page = 0;
   const pageSize = 200; // Max allowed by Ticketmaster API
 
@@ -143,7 +145,8 @@ export async function crawlTicketmaster(): Promise<CrawlResult> {
 
           if (!normalized.success) {
             console.warn(`⚠️  Failed to normalize event ${rawEvent.id}:`, normalized.errors);
-            failed++;
+            if (normalized.expectedExclusion) excluded++;
+            else failed++;
             continue;
           }
 
@@ -172,10 +175,10 @@ export async function crawlTicketmaster(): Promise<CrawlResult> {
     }
 
     const quota = client.getQuotaUsage();
-    console.log(`\n✅ Ticketmaster crawl complete: ${success} success, ${failed} failed`);
+    console.log(`\n✅ Ticketmaster crawl complete: ${success} success, ${failed} failed, ${excluded} excluded`);
     console.log(`📊 API quota used: ${quota.used}/${quota.total} requests (${quota.percentUsed}%)`);
 
-    return { success, failed };
+    return { success, failed, excluded };
   } catch (error) {
     console.error('❌ Ticketmaster crawl failed:', error instanceof Error ? error.message : String(error));
     console.error('Details:', { page, successSoFar: success, failedSoFar: failed });

@@ -28,7 +28,7 @@ function inferGenre(tags: string[], name: string): string {
   return 'pop';
 }
 
-export async function crawlTickster(): Promise<{ success: number; failed: number }> {
+export async function crawlTickster(): Promise<{ success: number; failed: number; excluded?: number }> {
   const apiKey = process.env.TICKSTER_API_KEY;
   if (!apiKey) {
     log.error('Tickster: TICKSTER_API_KEY not set, skipping');
@@ -37,6 +37,7 @@ export async function crawlTickster(): Promise<{ success: number; failed: number
 
   let success = 0;
   let failed = 0;
+  let excluded = 0;
   let skip = 0;
   let totalItems = Infinity;
 
@@ -53,14 +54,22 @@ export async function crawlTickster(): Promise<{ success: number; failed: number
 
     if (!res.ok) {
       log.error(`Tickster: API error ${res.status}`);
+      failed++;
       break;
     }
 
     const data = await (res.json() as Promise<any>);
-    totalItems = data.totalItems ?? 0;
-    const items: any[] = data.items ?? [];
-
-    if (items.length === 0) break;
+    if (!Number.isSafeInteger(data.totalItems) || data.totalItems < 0 || !Array.isArray(data.items)) {
+      log.error('Tickster: malformed pagination response');
+      failed++;
+      break;
+    }
+    totalItems = data.totalItems;
+    const items: any[] = data.items;
+    if (items.length === 0) {
+      if (skip < totalItems) failed++; // unexpected empty page
+      break;
+    }
 
     for (const event of items) {
       const name: string = (event.name || '').trim();
@@ -99,7 +108,8 @@ export async function crawlTickster(): Promise<{ success: number; failed: number
 
       if (!normalized.success) {
         log.warning(`Tickster: normalization failed for "${name}":`, (normalized as any).errors);
-        failed++;
+        if (normalized.expectedExclusion) excluded++;
+        else failed++;
         continue;
       }
 
@@ -121,6 +131,6 @@ export async function crawlTickster(): Promise<{ success: number; failed: number
     await new Promise(r => setTimeout(r, 200));
   }
 
-  log.info(`Tickster crawl complete: ${success} success, ${failed} failed`);
-  return { success, failed };
+  log.info(`Tickster crawl complete: ${success} success, ${failed} failed, ${excluded} excluded`);
+  return { success, failed, excluded };
 }

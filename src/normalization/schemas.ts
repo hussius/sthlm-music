@@ -112,7 +112,7 @@ export type Event = z.infer<typeof EventSchema>;
  */
 export type NormalizedEventResult =
   | { success: true; data: Event }
-  | { success: false; errors: any };
+  | { success: false; errors: any; expectedExclusion: boolean };
 
 /**
  * Validates and normalizes raw event data.
@@ -158,6 +158,16 @@ export function normalizeEventData(raw: unknown): NormalizedEventResult {
   if (result.success) {
     return { success: true, data: result.data };
   } else {
-    return { success: false, errors: result.error.flatten() };
+    // Only deliberate custom content/date policy exclusions count as skips.
+    // Any other issue (including malformed URL, date, required field) makes
+    // the source partial. A mix of policy exclusion and malformed data is
+    // also a real failure; never infer completeness from a message substring.
+    const expectedExclusion = result.error.issues.length > 0 && result.error.issues.every(issue =>
+      issue.code === 'custom' && issue.path.length === 1 && (
+        (issue.path[0] === 'name' && issue.message.startsWith('Non-concert event blocked by content filter: ')) ||
+        (issue.path[0] === 'date' && issue.message === 'Event must be in future')
+      )
+    );
+    return { success: false, errors: result.error.flatten(), expectedExclusion };
   }
 }

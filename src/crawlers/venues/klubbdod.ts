@@ -46,9 +46,10 @@ function parseJsonLd($: any): any | null {
   return found;
 }
 
-export async function crawlKlubbDod(): Promise<{ success: number; failed: number }> {
+export async function crawlKlubbDod(): Promise<{ success: number; failed: number; excluded?: number }> {
   let success = 0;
   let failed = 0;
+  let excluded = 0;
 
   // Collect event page URLs from the homepage listing
   const eventUrls: string[] = [];
@@ -75,11 +76,11 @@ export async function crawlKlubbDod(): Promise<{ success: number; failed: number
     },
   });
 
-  await listingCrawler.run([BASE_URL]);
+  failed += (await listingCrawler.run([BASE_URL])).requestsFailed;
 
   if (eventUrls.length === 0) {
     log.warning('Klubb Död: no event links found on homepage');
-    return { success: 0, failed: 0 };
+    return { success: 0, failed, excluded };
   }
 
   // Visit each event page and extract details from JSON-LD
@@ -157,7 +158,8 @@ export async function crawlKlubbDod(): Promise<{ success: number; failed: number
 
       if (!normalized.success) {
         log.warning(`Klubb Död: normalization failed for ${request.url}:`, (normalized as any).errors);
-        failed++;
+        if (normalized.expectedExclusion) excluded++;
+        else failed++;
         return;
       }
 
@@ -173,8 +175,8 @@ export async function crawlKlubbDod(): Promise<{ success: number; failed: number
     },
   });
 
-  await eventCrawler.run(eventUrls);
+  failed += (await eventCrawler.run(eventUrls)).requestsFailed;
 
-  log.info(`Klubb Död crawl complete: ${success} success, ${failed} failed`);
-  return { success, failed };
+  log.info(`Klubb Död crawl complete: ${success} success, ${failed} failed, ${excluded} excluded`);
+  return { success, failed, excluded };
 }

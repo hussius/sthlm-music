@@ -64,3 +64,20 @@ test('malformed ticket values fail closed, never silently replace with an empty 
  assert.deepEqual(decodeTicketSources('[]'),[]);
  assert.throws(()=>fromSql({...r('a'),ticket_sources:'not-json'}),/Invalid ticket/);
 });
+
+test('partial positive upserts add and enrich observed rows, preserve missing old rows and their absence clock',()=>{
+ const a=r('a',undefined,{genre:'rock',price:'100 SEK',ticketSources:[{platform:'test',url:'https://example.test/a',addedAt:'old'}]});
+ let obs=observe([],'source',[a,r('b'),r('c')]);
+ obs=observe(obs,'source',[a,r('c')]); // b missing on healthy source, starts grace
+ const missing=obs.find(o=>o.payload.sourceId==='b').missing_since;
+ const later=new Date('2027-01-24T10:00:00Z');
+ const newer={...a,price:null,genre:'other',ticketSources:[{platform:'test',url:'https://example.test/a-new'}]};
+ obs=observe(obs,'source',[newer,r('new')],false,later);
+ assert.equal(obs.length,4); // no absence-induced deletion, even after grace
+ assert.equal(obs.find(o=>o.payload.sourceId==='b').missing_since,missing);
+ assert.equal(obs.find(o=>o.payload.sourceId==='c').missing_since,null);
+ const updated=obs.find(o=>o.payload.sourceId==='a').payload;
+ assert.equal(updated.price,'100 SEK');assert.equal(updated.genre,'rock');assert.equal(updated.ticketSources.length,2);
+ const confirmed=observe(obs,'source',[newer,r('new'),r('c')],true,later);
+ assert.equal(confirmed.length,3); // only healthy follow-up may expire b
+});

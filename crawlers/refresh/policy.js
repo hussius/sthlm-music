@@ -70,7 +70,16 @@ export function updateObservations(previous, crawler, rows, complete, now, confi
     // Source IDs are contractually expected; collision is a safe failure, not silent truncation.
     if(seen.has(id)) throw new Error(`Duplicate source key in ${crawler}`);
     seen.add(id);
-    entries.set(id,{crawler,source_key:key,payload:stablePayload(row),missing_since:null});
+    const old=entries.get(id)?.payload;
+    // Partial results may add/update positive records, but a missing optional
+    // detail or ticket URL is not evidence that the old value stopped existing.
+    const incoming=!complete&&old?{...row,
+      time:row.time||(new Date(row.date).getTime()===new Date(old.date).getTime()?old.time:null),
+      price:row.price||old.price,organizer:row.organizer||old.organizer,
+      genre:row.genre==='other'&&contentKey(row)===contentKey(old)?old.genre:row.genre,
+      ticketSources:mergeTicketSources(old.ticketSources,row.ticketSources),
+    }:row;
+    entries.set(id,{crawler,source_key:key,payload:stablePayload(incoming),missing_since:null});
   }
   if(complete) for(const [id,o] of entries) {
     if(o.crawler!==crawler || seen.has(id)) continue;
