@@ -34,14 +34,14 @@ export function mergeDisplayTime(existing: TimedEvent, incoming: Partial<TimedEv
   return displayTime({ ...incoming, date: incoming.date });
 }
 
-/** Venue JSON-LD sometimes omits the offset; these venues publish Stockholm local time. */
+/** Venue JSON-LD and RA startTime sometimes omit the offset; these sources publish Stockholm local time. */
 export function venueStart(value: string): { date: string; time?: string } {
   const explicit = stockholmTime(value);
   if (explicit) return { date: value, time: explicit };
-  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value);
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(value);
   if (!match) return { date: value };
   const wall = `${match[1]}T${match[2]}:${match[3]}:${match[4] || '00'}`;
-  const utc = new Date(`${wall}Z`).getTime();
+  const utc = new Date(`${wall}${match[5] ? `.${match[5]}` : ''}Z`).getTime();
   const formatter = new Intl.DateTimeFormat('sv-SE', {
     timeZone: 'Europe/Stockholm', year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
@@ -51,6 +51,15 @@ export function venueStart(value: string): { date: string; time?: string } {
   // Avoid guessing through ambiguous or nonexistent daylight-saving clock changes.
   if (candidates.length !== 1) return { date: match[1] };
   return { date: candidates[0].toISOString(), time: `${match[2]}:${match[3]}` };
+}
+
+/** RA startTime is an actual Stockholm event start; listingDate is a calendar
+ * grouping value (often midnight), not evidence of a start time. */
+export function raSchedule(startTime: unknown, listingDate: unknown): { date: string; time?: string } {
+  if (typeof startTime === 'string' && startTime.trim()) return venueStart(startTime.trim());
+  if (typeof listingDate !== 'string') return { date: '' };
+  const match = /^(\d{4}-\d{2}-\d{2})(?:T.*)?$/.exec(listingDate.trim());
+  return { date: match?.[1] ?? '' };
 }
 
 /** Keep timestamp and display time aligned when refreshing the same source record. */

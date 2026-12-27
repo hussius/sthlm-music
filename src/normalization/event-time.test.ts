@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { stockholmTime, displayTime, mergeDisplayTime } from './event-time.js';
+import { stockholmTime, displayTime, mergeDisplayTime, raSchedule } from './event-time.js';
 
 test('Wise Guys UTC timestamp becomes 18:00 Stockholm time', () => {
   assert.equal(stockholmTime('2026-12-07T17:00:00.000Z'), '18:00');
@@ -43,4 +43,28 @@ test('enriching a source record corrects its timestamp along with its local time
   assert.deepEqual(mergeEventSchedule(existing,incoming), {date:incoming.date,time:'18:00'});
   assert.equal(mergeEventSchedule(existing,{...incoming,sourceId:'another-source'}).date, existing.date);
   assert.equal(mergeEventSchedule(existing,{...incoming,date:new Date('2026-12-26T17:00:00Z')}).date,existing.date);
+});
+
+
+test('RA observed offsetless fractional startTime becomes the correct Stockholm instant and display time', () => {
+  // Public RA listing 2615163: listingDate groups the calendar day, startTime is local 20:00.
+  const schedule = raSchedule('2026-12-27T20:00:00.000', '2026-12-27T00:00:00.000');
+  assert.deepEqual(schedule, { date: '2026-12-27T19:00:00.000Z', time: '20:00' });
+  assert.equal(displayTime({date: new Date(schedule.date),time:schedule.time,sourcePlatform:'venue-direct'}), '20:00');
+  assert.deepEqual(raSchedule('2027-07-07T20:00:00.250', '2027-07-07T00:00:00.000'), {date:'2027-07-07T18:00:00.250Z',time:'20:00'});
+  assert.deepEqual(raSchedule('2027-07-07T18:00:00.000Z', '2027-07-07T00:00:00.000'), {date:'2027-07-07T18:00:00.000Z',time:'20:00'});
+  assert.deepEqual(raSchedule('2027-07-07T20:00:00+02:00', null), {date:'2027-07-07T20:00:00+02:00',time:'20:00'});
+  assert.deepEqual(raSchedule('2027-07-07T00:00:00.000', null), {date:'2027-07-06T22:00:00.000Z',time:'00:00'});
+  // New Year's listings: preserve the source's actual startTime date, not listingDate.
+  assert.deepEqual(raSchedule('2026-12-31T20:00:00.000','2026-12-31T00:00:00.000'),{date:'2026-12-31T19:00:00.000Z',time:'20:00'});
+  assert.deepEqual(raSchedule('2026-12-31T23:00:00.000','2026-12-31T00:00:00.000'),{date:'2026-12-31T22:00:00.000Z',time:'23:00'});
+  assert.deepEqual(raSchedule('2026-12-31T01:00:00.000','2026-12-31T00:00:00.000'),{date:'2026-12-31T00:00:00.000Z',time:'01:00'});
+  assert.deepEqual(raSchedule('2027-01-01T01:00:00.000','2026-12-31T00:00:00.000'),{date:'2027-01-01T00:00:00.000Z',time:'01:00'});
+});
+test('RA listingDate fallback and ambiguous DST times never fabricate midnight or an ambiguous hour', () => {
+  assert.deepEqual(raSchedule(null,'2026-12-27T00:00:00.000'),{date:'2026-12-27'});
+  assert.deepEqual(raSchedule('','2026-12-27'),{date:'2026-12-27'});
+  assert.deepEqual(raSchedule(null,'invalid'),{date:''});
+  assert.deepEqual(raSchedule('2026-10-25T02:30:00.000',null),{date:'2026-10-25'});
+  assert.deepEqual(raSchedule('2026-03-29T02:30:00.000',null),{date:'2026-03-29'});
 });

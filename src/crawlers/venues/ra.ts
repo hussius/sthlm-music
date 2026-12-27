@@ -10,6 +10,7 @@
 
 import { log } from 'crawlee';
 import { normalizeEventData } from '../../normalization/schemas.js';
+import { raSchedule } from '../../normalization/event-time.js';
 import { deduplicateAndSave } from '../../deduplication/deduplicator.js';
 
 const RA_GRAPHQL = 'https://ra.co/graphql';
@@ -117,7 +118,7 @@ export async function crawlRA(): Promise<{ success: number; failed: number; excl
       if (!event) { failed++; continue; }
 
       const name: string = (event.title || '').trim();
-      const startTime: string = event.startTime || listing.listingDate || '';
+      const schedule = raSchedule(event.startTime, listing.listingDate);
       const venue: string = (event.venue?.name || '').trim();
       const artists: string[] = (event.artists || []).map((a: any) => a.name).filter(Boolean);
       const artist: string = artists[0] || name;
@@ -126,7 +127,7 @@ export async function crawlRA(): Promise<{ success: number; failed: number; excl
         ? `https://ra.co${event.contentUrl}`
         : 'https://ra.co/events/se/stockholm';
 
-      if (!name || !startTime || !venue) {
+      if (!name || !schedule.date || !venue) {
         failed++;
         continue;
       }
@@ -135,7 +136,7 @@ export async function crawlRA(): Promise<{ success: number; failed: number; excl
         name,
         artist,
         venue,
-        date: startTime,
+        ...schedule,
         genre: raGenreToCanonical(raGenres),
         ticketSources: [{
           platform: 'venue-direct',

@@ -132,3 +132,23 @@ test('first publication refuses unverified UUID movement even without deletions'
  const prior=r('a');const moved={...prior,date:'2027-02-02T19:00:00Z',sourceId:'b'};
  const p=publication([moved],[prior],[],false,now,config,window);const a=auditPublication(p,[prior],[],[],window,{firstPublication:true,partial:true});assert.equal(a.unverifiedDateMoves.length,1);assert.equal(a.blocked,true);
 });
+
+
+test('RA corrected start timestamp and display time refresh the existing UUID without an in-window removal',async()=>{
+ const {raSchedule,displayTime}=await import('../../dist/normalization/event-time.js');
+ const prior=r('ra-2615163','2026-12-27T20:00:00Z',{name:'Söndagsklubb på Spice 99',artist:'Paranoid Stockholm',venue:'Spice 99',sourceId:'ra-2615163',sourcePlatform:'venue-direct',time:null,ticketSources:[{platform:'venue-direct',url:'https://ra.co/events/2615163'}]});
+ const schedule=raSchedule('2026-12-27T20:00:00.000','2026-12-27T00:00:00.000');const incoming={...prior,...schedule};
+ const at=new Date('2026-12-27T10:00:00Z'),w=windowFor(at,config);const obs=updateObservations([], 'ra',[incoming],true,at,config,w);
+ const candidate=canonicalize(obs,[prior],config)[0];assert.equal(candidate.id,prior.id);assert.equal(candidate.date,'2026-12-27T19:00:00.000Z');assert.equal(displayTime({...candidate,date:new Date(candidate.date)}),'20:00');
+ const plan=publication([candidate],[prior],[],true,at,config,w);const audit=auditPublication(plan,[prior],obs,[],w,{firstPublication:true,partial:false});assert.equal(audit.blocked,false);assert.equal(audit.inWindowRemovals.length,0);
+});
+
+
+test('RA 23:00 wall time correction can move the displayed Stockholm date only with exact source identity',async()=>{
+ const {raSchedule}=await import('../../dist/normalization/event-time.js');
+ const prior=r('ra-overnight','2026-12-31T23:00:00Z',{name:'Late NYE event',venue:'Stockholm club',sourceId:'ra-night',sourcePlatform:'venue-direct',time:null});
+ const incoming={...prior,...raSchedule('2026-12-31T23:00:00.000','2026-12-31T00:00:00.000')};
+ const at=new Date('2026-12-27T10:00:00Z'),w=windowFor(at,config);const obs=updateObservations([], 'ra',[incoming],true,at,config,w);
+ const candidate=canonicalize(obs,[prior],config)[0];assert.equal(candidate.id,prior.id);assert.equal(candidate.date,'2026-12-31T22:00:00.000Z');assert.equal(candidate.time,'23:00');
+ const plan=publication([candidate],[prior],[],true,at,config,w);const audit=auditPublication(plan,[prior],obs,[],w,{firstPublication:true,partial:false});assert.equal(audit.blocked,false);assert.equal(audit.unverifiedDateMoves.length,0);
+});
