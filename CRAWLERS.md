@@ -171,6 +171,63 @@ rather than publishing an empty calendar. This is a staged publication, not a
 changefeed; it can increase scratch writes, and savings are primarily stability
 and reduced live churn, not a promise of reduced Neon compute.
 
+## First publication safety and full preview
+
+The first successful bounded publication (no row in `sthlm_refresh.status`)
+**refuses every in-window removal** unless its exact UUID appears in
+`REFRESH_APPROVED_IN_WINDOW_REMOVALS` (comma-separated UUIDs). The audit also
+blocks unverified movement of a retained UUID to another Stockholm date when
+its exact source key changes. Removals before today or beyond the configured
+horizon are separately counted, not blocked. The audit logs every in-window
+row, its proposed replacement and match reason (if any), whether its source is
+still observed, which postprocessor removed it (if applicable), and review
+record IDs which would be cascaded. `REFRESH_BLOCK_IN_WINDOW_REMOVALS=1` keeps
+this guard active on subsequent runs; omit it after a reviewed rollout if
+normal grace-expiry removals should proceed automatically. Never set a blanket
+approval: review the specific UUIDs, set only approved IDs for that run, then
+remove the allowlist. An unexpected removal or UUID move aborts before the
+publication transaction. The first run remains guarded until a publication has
+actually succeeded. All event and observation caps remain in force.
+
+For a **full preview**, including normal crawlers and optionally real classifier
+calls (which consume service credits), use a verified temporary Neon clone as
+scratch, while taking the baseline from the current production DB in a separate
+explicit read-only, repeatable-read transaction. Check the two branches in Neon
+before running; the scratch branch must be non-primary, temporary, schema-
+compatible and have a direct connection. Do not reuse the production endpoint
+as scratch or configure these preview-only variables in the deployed service.
+
+1. Pause the old scheduled/manual refresh writers; verify current production
+   branch, backup/PITR, and current schema. Create or choose a separate temporary
+   staging clone with auto-expiry and a direct connection; run `npm run db:prepare-refresh`
+   **on that scratch branch only** if not already prepared.
+2. In an isolated shell, provide `DATABASE_URL` and `REFRESH_DATABASE_URL` with
+   the scratch direct URL, `REFRESH_EXPECTED_BRANCH_ID` with the exact scratch
+   branch ID, `REFRESH_PREVIEW_BASELINE_URL` with the current production direct
+   URL, and `REFRESH_PREVIEW_BASELINE_BRANCH_ID` with its exact branch ID. Use
+   environment/secret injection, never paste credentials into source or logs.
+   Supply the usual source API keys and classifier key only if the live preview
+   and its inference cost are approved. Run `npm run build`, then
+   `npm run refresh-data -- --preview`. Branch identities, different endpoints,
+   exact public tables/indexes/constraints and read-only state are checked before
+   scratch creation. A completely unprepared baseline metadata schema is allowed;
+   a partially prepared one fails closed. Production metadata is never created.
+3. Inspect `refresh_removal_audit` and `refresh_preview_complete` JSON, including
+   `wouldBlock`, `pastRemoved`, `beyondHorizonRemoved`, `inWindowRemovals`,
+   `unverifiedDateMoves`, `reviewRowsLost`, counts, and per-source results.
+   Exit zero means preview finished, **not** that publication would be allowed.
+   Preview writes only disposable scratch schemas on the clone and never updates
+   either branch's live `events`, observations, managed markers or status. Scratch
+   is dropped on completion. Preview does not cache or replay a plan: the actual
+   production run will recrawl/reclassify and must pass its own current audit.
+4. Only after approving rollout, apply `npm run db:prepare-refresh` to the verified
+   production direct URL, configure the production API/cron and validate service
+   health. Remove both preview-only environment variables; never deploy staging
+   URLs. Set the application's actual direct refresh URL and branch ID, run one
+   guarded production refresh, inspect its audit, counts and publication status,
+   check review records and representative listings, then enable the normal cron.
+   If blocked, leave the prior calendar intact and investigate before retrying.
+
 ## RAM observations
 
 Each crawler/postprocessor now runs in its own process group and exits before

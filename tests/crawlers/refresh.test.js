@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {classifySimilarity,isCompatibleTicketMatch,scoreEventSimilarity} from '../../dist/deduplication/canonical.js';
-import {limits,windowFor,inWindow,updateObservations,canonicalize,publication,stablePayload,fromSql,decodeTicketSources} from '../../crawlers/refresh/policy.js';
+import {limits,windowFor,inWindow,updateObservations,canonicalize,publication,stablePayload,fromSql,decodeTicketSources,auditPublication,approvedRemovalIds} from '../../crawlers/refresh/policy.js';
 const config=limits({}); const now=new Date('2027-01-15T10:00:00Z'); const window=windowFor(now,config);
 const r=(id,date='2027-02-01T19:00:00Z',more={})=>({id:'existing-'+id,name:'Band '+id,artist:'Band '+id,venue:'Venue '+id,date,time:'20:00',genre:'other',organizer:null,price:null,sourceId:id,sourcePlatform:'test',ticketSources:[{platform:'test',url:'https://example.com/'+id,addedAt:'old'}],...more});
 const observe=(old,source,rows,complete=true,at=now,c=config)=>updateObservations(old,source,rows,complete,at,c,windowFor(at,c));
@@ -116,4 +116,19 @@ test('all shared URL dedup stages require matching day, title and reliable venue
  const alias={...a,sourceId:'alias',sourcePlatform:'test2'};
  assert.equal(isCompatibleTicketMatch(scoreEventSimilarity(a,alias)),true);
  assert.equal(classifySimilarity(scoreEventSimilarity(a,{...a,date:'2027-03-01T19:00:00Z'})),'duplicate');
+});
+
+
+test('removal audit identifies horizon reasons and replacement, blocks first publication until exact UUID approved',()=>{
+ const keep=r('keep');const dup={...keep,id:'8dd0d5e0-89fa-4e31-bfb2-6bce0c51cf5a',date:'2027-03-01T19:00:00Z'};
+ const past=r('past','2027-01-11T19:00:00Z'),far=r('far','2028-01-17T19:00:00Z');
+ const prev=[keep,dup,past,far];const plan=publication([keep],prev,[],true,now,config,window);
+ const audit=(firstPublication,approved=[],guardAll=false)=>auditPublication(plan,prev,[],[{id:'review',event_id_1:keep.id,event_id_2:dup.id}],window,{firstPublication,partial:false,approved,guardAll});
+ const first=audit(true);assert.equal(first.blocked,true);assert.equal(first.pastRemoved,1);assert.equal(first.beyondHorizonRemoved,1);assert.equal(first.inWindowRemovals[0].reason,'same_source');assert.equal(first.inWindowRemovals[0].replacement.id,keep.id);assert.deepEqual(first.reviewRowsLost,['review']);
+ assert.equal(audit(true,[dup.id]).blocked,false);assert.equal(audit(false).blocked,false);assert.equal(audit(false,[],true).blocked,true);
+ assert.deepEqual(approvedRemovalIds({REFRESH_APPROVED_IN_WINDOW_REMOVALS:dup.id}),[dup.id]);assert.throws(()=>approvedRemovalIds({REFRESH_APPROVED_IN_WINDOW_REMOVALS:'all'}));
+});
+test('first publication refuses unverified UUID movement even without deletions',()=>{
+ const prior=r('a');const moved={...prior,date:'2027-02-02T19:00:00Z',sourceId:'b'};
+ const p=publication([moved],[prior],[],false,now,config,window);const a=auditPublication(p,[prior],[],[],window,{firstPublication:true,partial:true});assert.equal(a.unverifiedDateMoves.length,1);assert.equal(a.blocked,true);
 });

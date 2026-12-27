@@ -6,9 +6,16 @@ import { randomBytes } from 'node:crypto';
 import { crawlers, postprocessors } from '../registry.js';
 import { runWorker, projectRoot } from '../runner.js';
 import { stagingUrl, verifyStagingConnection } from './isolation.js';
-import { limits, windowFor, inWindow, updateObservations, canonicalize, publication, stablePayload, fromSql } from './policy.js';
+import { limits, windowFor, inWindow, updateObservations, canonicalize, publication, stablePayload, fromSql, auditPublication, approvedRemovalIds } from './policy.js';
+
+import { previewTarget, readPreviewBaseline, readSnapshot } from './preview.js';
 
 dotenv.config({path:resolve(projectRoot,'.env.local')});
+const preview=process.argv.includes('--preview');
+if(preview&&process.argv.includes('--prepare'))throw new Error('Preview cannot prepare a database');
+if(!preview&&(process.env.REFRESH_PREVIEW_BASELINE_URL||process.env.REFRESH_PREVIEW_BASELINE_BRANCH_ID))throw new Error('Preview baseline variables require --preview; refusing publication');
+const approved=approvedRemovalIds();
+const guardAll=process.env.REFRESH_BLOCK_IN_WINDOW_REMOVALS==='1';
 const lockKey=674203851;
 const config=limits();
 const url=new URL(process.env.REFRESH_DATABASE_URL||process.env.DATABASE_URL||'');
@@ -20,12 +27,14 @@ if(process.env.DATABASE_URL){
 }
 // Never accept externally supplied search_path/options for this privileged operation.
 url.searchParams.delete('search_path');url.searchParams.delete('options');
+const target=preview?previewTarget(url,process.env):null;
 const sql=postgres(url.toString(),{max:1,idle_timeout:null,max_lifetime:null,connect_timeout:30,connection:{search_path:'public'}});
 const schema='sthlm_stage_'+randomBytes(8).toString('hex');
 const concurrency=Number(process.env.REFRESH_BROWSER_CONCURRENCY??'2');
 if(!Number.isInteger(concurrency)||concurrency<1||concurrency>5)throw new Error('Invalid REFRESH_BROWSER_CONCURRENCY (1–5)');
 const stageUrl=stagingUrl(url,schema);
 const env={...process.env,DATABASE_URL:stageUrl.toString(),REFRESH_DATABASE_URL:'',ANTHROPIC_API_KEY:'',REFRESH_STAGED:'1',REFRESH_SCHEMA:schema,CRAWL_CONCURRENCY:String(concurrency)};
+env.REFRESH_PREVIEW_BASELINE_URL='';env.REFRESH_PREVIEW_BASELINE_BRANCH_ID='';
 let session,locked=false,created=false;
 const table=(name)=>sql(`${schema}.${name}`);
 const now=new Date(),window=windowFor(now,config);
@@ -50,6 +59,8 @@ try {
       if(!ready.ready)throw new Error('Refresh schema missing. Run npm run db:prepare-refresh once against the correct database.');
       const orphaned=await session`SELECT nspname FROM pg_namespace WHERE nspname LIKE 'sthlm_stage_%'`;
       if(orphaned.length)throw new Error('Abandoned refresh scratch schema exists; inspect and remove it before another run');
+      // Read the independently verified baseline before any scratch writes.
+      const previewSnapshot=preview?await readPreviewBaseline(target,session,config):null;
       // Unique schema: lock loss cannot make workers write to a different refresh's scratch.
       await session`CREATE SCHEMA ${sql(schema)}`;created=true;
       await session`CREATE TABLE ${table('events')} (LIKE public.events INCLUDING ALL)`;
@@ -61,7 +72,7 @@ try {
       // Verify effective startup schema, object identities and branch using the
       // same driver/URL each worker will use; workers repeat this check.
       await verifyStagingConnection(stageUrl.toString(),schema,lock.branch??null);
-      let observations=await session`SELECT crawler,source_key,payload,missing_since FROM sthlm_refresh.observations ORDER BY crawler,source_key LIMIT ${config.maxObservations+1}`;
+      let observations=previewSnapshot?previewSnapshot.observations:await session`SELECT crawler,source_key,payload,missing_since FROM sthlm_refresh.observations ORDER BY crawler,source_key LIMIT ${config.maxObservations+1}`;
       if(observations.length>config.maxObservations)throw new Error('Existing observation cap exceeded');
       const before=observations;observations=observations.filter(o=>inWindow(o.payload,window));
       let complete=true, usable=0;
@@ -86,9 +97,8 @@ try {
         usable+=rows.length;
       }
       if(!usable)throw new Error('No usable events obtained; retaining previous publication');
-      const previous=(await session`SELECT * FROM public.events LIMIT ${config.maxEvents+1}`).map(fromSql);
-      if(previous.length>config.maxEvents)throw new Error('Existing live count exceeds configured cap; review before refreshing');
-      const markers=await session`SELECT * FROM sthlm_refresh.managed`;
+      const snapshot=previewSnapshot??await readSnapshot(session,config);
+      const {previous,markers,reviews,firstPublication}=snapshot;
       const order=new Map(crawlers.map((entry,i)=>[entry.id,i]));
       observations.sort((a,b)=>(order.get(a.crawler)??999)-(order.get(b.crawler)??999)||a.source_key.localeCompare(b.source_key));
       const candidates=canonicalize(observations,previous,config);
@@ -97,16 +107,27 @@ try {
         for(const row of rows)row.ticket_sources=sql.json(row.ticket_sources);
         await session`INSERT INTO ${table('events')} ${sql(rows,columns)}`;
       }
+      const postprocessorDrops=new Map();let stagedIds=new Set(candidates.map(r=>r.id));
       for(const stage of postprocessors){
         const classifierStage=stage.id==='prune'||stage.id==='genres';
         const stageEnv=classifierStage?{...env,ANTHROPIC_API_KEY:process.env.ANTHROPIC_API_KEY||''}:env;
         const result=await runWorker(stage,{env:stageEnv,sampleMemory:true,timeoutMs:10*60*1000});
         if(!result.success)throw new Error(`${stage.id} failed; retaining previous publication`);
+        const remaining=new Set((await session`SELECT id FROM ${table('events')}`).map(r=>r.id));
+        for(const id of stagedIds)if(!remaining.has(id))postprocessorDrops.set(id,stage.id);
+        stagedIds=remaining;
       }
       await verifyLock();
       const filtered=(await session`SELECT * FROM ${table('events')}`).map(fromSql).filter(r=>inWindow(r,window));
       const plan=publication(filtered,previous,markers,complete,now,config,window);
       if(!plan.rows.length)throw new Error('No events to publish; refusing empty publication');
+      const audit=auditPublication(plan,previous,observations,reviews,window,{firstPublication,partial:!complete,guardAll,approved,postprocessorDrops});
+      // Print every in-window removal before any write, even on a failed guard.
+      console.log(JSON.stringify({...audit,preview,snapshotTime:previewSnapshot?.snapshotTime??null}));
+      if(preview){
+        console.log(JSON.stringify({event:'refresh_preview_complete',events:plan.rows.length,observations:observations.length,wouldBlock:audit.blocked,published:false}));
+      }else{
+      if(audit.blocked)throw new Error('Publication blocked: unapproved in-window removal(s); previous publication retained');
       const newIds=new Set(plan.rows.map(r=>r.id));
       const oldMap=new Map(previous.map(p=>[p.id,p]));
       const priorObs=new Map(before.map(o=>[JSON.stringify([o.crawler,o.source_key]),o]));
@@ -149,6 +170,7 @@ try {
         await session`COMMIT`;
         console.log(JSON.stringify({event:'refresh_published',events:plan.rows.length,changed,removed:removed.length,observations:observations.length,partial:!complete}));
       }catch(error){await session`ROLLBACK`;throw error;}
+      }
     }
   }
 }catch(error){console.error('Refresh failed:',error.message);process.exitCode=1;}

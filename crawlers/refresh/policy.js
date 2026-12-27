@@ -130,19 +130,40 @@ export function canonicalize(observations, existing, config) {
   return result;
 }
 export function publication(candidates, previous, markers, complete, now, config, window) {
-  const result=[...candidates]; const ids=new Set(candidates.map(r=>r.id)); const newMarkers=[];
+  const result=[...candidates]; const ids=new Set(candidates.map(r=>r.id)); const newMarkers=[], removals=[];
+  const identity=r=>({id:r.id,name:r.name,venue:r.venue,date:new Date(r.date).toISOString(),sourcePlatform:r.sourcePlatform,sourceId:r.sourceId});
   for(const row of candidates)newMarkers.push({event_id:row.id,managed:true,missing_since:null});
   for(const row of previous) {
-    if(ids.has(row.id)||!inWindow(row,window)) continue;
-    if(candidates.some(r=>same(r,row)))continue; // duplicate old canonical row
+    if(ids.has(row.id))continue;
+    if(!inWindow(row,window)){removals.push({row:identity(row),reason:stockholmDayKey(row.date)<window.start?'past':'beyond_horizon'});continue;}
+    const replacement=candidates.find(r=>same(r,row));
+    if(replacement){removals.push({row:identity(row),reason:hasSameSource(replacement,row)?'same_source':canonicalKey(replacement)===canonicalKey(row)?'same_venue_date_slot':'similarity_match',replacement:identity(replacement)});continue;}
     const marker=markers.find(m=>m.event_id===row.id);
-    if(marker?.managed)continue; // absent from all retained source observations or filtered out
+    if(marker?.managed){removals.push({row:identity(row),reason:'managed_absent_or_filtered'});continue;}
     // Bootstrap old live data without deleting it on partial first refresh.
     const since=marker?.missing_since??(complete?now.toISOString():null);
-    if(complete&&since&&now.getTime()-new Date(since).getTime()>=config.graceDays*DAY)continue;
+    if(complete&&since&&now.getTime()-new Date(since).getTime()>=config.graceDays*DAY){removals.push({row:identity(row),reason:'legacy_grace_expired'});continue;}
     result.push(row);newMarkers.push({event_id:row.id,managed:false,missing_since:since});
   }
   if(result.length>config.maxEvents)throw new Error(`Publication cap ${config.maxEvents} exceeded; retaining previous publication`);
   const unique=new Set(result.map(canonicalKey));if(unique.size!==result.length)throw new Error('Duplicate venue/date in publication');
-  return {rows:result,markers:newMarkers};
+  return {rows:result,markers:newMarkers,removals};
+}
+
+export function auditPublication(plan,previous,observations,reviews,window,{firstPublication,partial,guardAll=false,approved=[],postprocessorDrops=new Map()}) {
+  const old=new Map(previous.map(r=>[r.id,r])), next=new Map(plan.rows.map(r=>[r.id,r]));
+  const observedSources=new Set(observations.map(o=>sourceKey(o.payload)));
+  const inWindowRemovals=plan.removals.filter(r=>!['past','beyond_horizon'].includes(r.reason)).map(r=>({...r,observedSourceStillPresent:observedSources.has(sourceKey(r.row)),postprocessor:postprocessorDrops.get(r.row.id)??null}));
+  // Detect accidental UUID reuse for a different date without exact source evidence.
+  const unverifiedDateMoves=plan.rows.filter(r=>old.has(r.id)&&stockholmDayKey(old.get(r.id).date)!==stockholmDayKey(r.date)&&!hasSameSource(old.get(r.id),r)).map(r=>({id:r.id,before:{name:old.get(r.id).name,venue:old.get(r.id).venue,date:old.get(r.id).date},after:{name:r.name,venue:r.venue,date:r.date}}));
+  const blocked=(firstPublication||guardAll)&&(inWindowRemovals.some(r=>!approved.includes(r.row.id))||unverifiedDateMoves.length>0);
+  return {event:'refresh_removal_audit',window,baselineEvents:previous.length,plannedEvents:plan.rows.length,observations:observations.length,partial,firstPublication,retained:plan.rows.filter(r=>old.has(r.id)).length,newEvents:plan.rows.filter(r=>!old.has(r.id)).length,pastRemoved:plan.removals.filter(r=>r.reason==='past').length,beyondHorizonRemoved:plan.removals.filter(r=>r.reason==='beyond_horizon').length,inWindowRemovals,unverifiedDateMoves,reviewRowsLost:reviews.filter(r=>!next.has(r.event_id_1)||!next.has(r.event_id_2)).map(r=>r.id),blocked};
+}
+
+export function approvedRemovalIds(env=process.env){
+  const raw=env.REFRESH_APPROVED_IN_WINDOW_REMOVALS??'';
+  if(!raw)return [];
+  const ids=raw.split(',');
+  if(ids.some(id=>!(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id)))||new Set(ids).size!==ids.length)throw new Error('Invalid REFRESH_APPROVED_IN_WINDOW_REMOVALS (expected distinct comma-separated event UUIDs)');
+  return ids;
 }
